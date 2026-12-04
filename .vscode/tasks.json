@@ -1,0 +1,49 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build",
+      "detail": "Builds the library and the programs in firmware/",
+      "type": "process",
+      "command": "cargo",
+      "args": ["build", "--release"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      // Needs sunxi-run installed (tools/sunxi-run) and the board reachable
+      // over FEL: see the README.
+      "label": "board: run program",
+      "detail": "Loads a program over FEL and shows its console",
+      "type": "process",
+      "command": "cargo",
+      "args": ["run", "--release", "--bin", "${input:program}"],
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "lint: clippy",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "clippy",
+        "--release",
+        "--workspace",
+        "--lib",
+        "--bins",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "problemMatcher": ["$rustc"]
+    }
+  ],
+  "inputs": [
+    {
+      "id": "program",
+      "type": "pickString",
+      "description": "Program to run",
+      "options": ["hello"],
+      "default": "hello"
+    }
+  ]
+}

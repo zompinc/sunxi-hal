@@ -1,0 +1,6 @@
+# Matches rpi-hal, so the two HALs and the aa-dongle firmware build with the
+# same compiler.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy", "llvm-tools"]
+targets = ["aarch64-unknown-none-softfloat"]

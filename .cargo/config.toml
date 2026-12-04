@@ -1,0 +1,13 @@
+[build]
+# Soft-float: nothing here needs floating point yet, and the core starts with
+# FP/SIMD in an unknown state after the warm reset into AArch64.
+target = "aarch64-unknown-none-softfloat"
+
+[target.aarch64-unknown-none-softfloat]
+# With the MMU off all memory is Device memory, where unaligned accesses
+# fault; this target already builds with +strict-align, so none are emitted.
+rustflags = ["-C", "link-arg=-Tlink.x"]
+# `cargo run --bin <name>` loads the program over USB with the boot ROM's FEL
+# protocol and shows the console (tools/sunxi-run; install with
+# `cargo install --path .` there).
+runner = "sunxi-run"

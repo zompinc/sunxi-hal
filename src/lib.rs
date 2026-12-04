@@ -1,0 +1,20 @@
+//! Bare-metal drivers for the Allwinner H618 (4 x Cortex-A53), as found on
+//! the Orange Pi Zero 2W.
+//!
+//! The H618 is an H616 with more L2 cache; Allwinner's documentation, U-Boot
+//! and Linux call the family H616, and so does this crate where the two are
+//! the same.
+//!
+//! Programs start in `AArch64` at EL3 on core 0, with the MMU and caches off,
+//! from a warm reset that `sunxi-run` requests over FEL (see [`rt`]).
+
+#![no_std]
+
+pub mod ccu;
+pub mod gpio;
+mod mmio;
+#[cfg(feature = "rt")]
+pub mod rt;
+pub mod timer;
+pub mod uart;
+pub mod watchdog;
