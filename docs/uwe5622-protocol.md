@@ -665,6 +665,9 @@ Tested on an Orange Pi Zero 2W with Armbian's `wcnmodem.bin` (947,120 bytes) and
 1. **Bluetooth after init.** HCI_Reset completes with status 0 and does not undo the init. Read Local Version reports HCI and LMP version 9 (Bluetooth 5.0), revision and subversion 0x0400, manufacturer 0x01EC. Read BD_ADDR returns the address put at PSKEY offset 20. A 5 s inquiry with extended results finds a nearby phone, name and RSSI included.
 1. **Bluetooth receive framing.** Every reply so far arrived as whole events on channel 17, H4 type byte first, with no padding bytes the stream parser had to drop.
 
+1. **BD address and chip ID.** The 16-byte chip ID Linux hashes is the first 16 bytes of the SID block at 0x03006200 (Linux's `sunxi-sid0` nvmem). On this board Armbian's `/sys/class/addr_mgt/addr_bt` is `BC:75:18:50:4F:DC`, the address the rule in section 8.10 gives from those bytes.
+1. **The board's .ini files.** Armbian (community build 26.11.0-trunk.120, kernel 6.18.60) has `/lib/firmware/bt_configure_pskey.ini` (5284 bytes) and `bt_configure_rf.ini` (3050 bytes), byte-identical to the root files of armbian/firmware.
+
 ## 10. Open questions
 
 1. **Empty FIFO reads.** What a FIFO read returns when nothing is pending. The tests so far read only when CCCR 0x05 showed packets waiting, or on a 300 ms tick with no error; the empty case was not inspected.
@@ -676,5 +679,3 @@ Tested on an Orange Pi Zero 2W with Armbian's `wcnmodem.bin` (947,120 bytes) and
 1. **Bluetooth RX framing.** Whether the controller ever pads RX payloads or splits one HCI packet across two bus packets (section 8.3). Log raw channel 17 payloads during the first tests.
 1. **Core enable reply layout.** Whether offset 6 of its Command Complete is a status or the low byte of a "mode" word (section 8.6).
 1. **TX padding tolerance.** Whether the chip accepts command and ACL packets without Linux's 1 - 4 zero pad bytes (section 8.2). Not worth testing unless the padding gets in the way.
-1. **BD address source on the H618.** Which SID bytes form the 16-byte chip ID that Linux hashes (section 8.10); compare with `/sys/class/addr_mgt/addr_bt` under Armbian.
-1. **Board's .ini files.** That `/lib/firmware/bt_configure_pskey.ini` and `bt_configure_rf.ini` on our Armbian image are the 5284- and 3050-byte root files (section 8.11).
