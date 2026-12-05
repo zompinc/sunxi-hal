@@ -10,7 +10,14 @@ use crate::mmio;
 pub const BASE: usize = 0x0300_B000;
 
 const PORT_STRIDE: usize = 0x24;
+const DATA: usize = 0x10;
+const DRV0: usize = 0x14;
 const PULL0: usize = 0x1C;
+/// Each bit selects a port's I/O voltage mode: set for 1.8 V, clear for
+/// 3.3 V. The supply itself comes from the board (VCC-Px).
+const POW_MOD_SEL: usize = BASE + 0x340;
+/// Each bit set means the port's supply is between 1.8 V and 2.5 V.
+const POW_MOD_CTL: usize = BASE + 0x344;
 
 /// A port of the main pin controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +51,10 @@ pub mod function {
     pub const OUTPUT: u8 = 1;
     /// PH0 and PH1: UART0 TX and RX.
     pub const PH_UART0: u8 = 2;
+    /// PG0 to PG5: MMC1 (SDIO) clock, command and data 0 to 3.
+    pub const PG_MMC1: u8 = 2;
+    /// PG10: the RTC's 32 kHz clock output (X32KFOUT).
+    pub const PG_X32KFOUT: u8 = 3;
     /// The reset state: the pin's input and output are off.
     pub const DISABLED: u8 = 7;
 }
@@ -74,4 +85,39 @@ pub fn set_pull(port: Port, pin: u8, pull: Pull) {
     let reg = port_base(port) + PULL0 + usize::from(pin / 16) * 4;
     let shift = u32::from(pin % 16) * 2;
     mmio::modify(reg, 0x3 << shift, (pull as u32) << shift);
+}
+
+/// Drives pin `pin` of `port` high or low, once it is an output.
+///
+/// # Panics
+///
+/// If `pin` is above 31.
+pub fn write(port: Port, pin: u8, high: bool) {
+    assert!(pin < 32);
+    let bit = 1 << pin;
+    let reg = port_base(port) + DATA;
+    if high {
+        mmio::modify(reg, 0, bit);
+    } else {
+        mmio::modify(reg, bit, 0);
+    }
+}
+
+/// Sets the drive strength of pin `pin` of `port`, 0 (weakest) to 3.
+///
+/// # Panics
+///
+/// If `pin` is above 31 or `level` above 3.
+pub fn set_drive(port: Port, pin: u8, level: u8) {
+    assert!(pin < 32 && level < 4);
+    let reg = port_base(port) + DRV0 + usize::from(pin / 16) * 4;
+    let shift = u32::from(pin % 16) * 2;
+    mmio::modify(reg, 0x3 << shift, u32::from(level) << shift);
+}
+
+/// Sets `port`'s I/O to 1.8 V mode, to match a 1.8 V supply on its VCC pin.
+pub fn set_1v8(port: Port) {
+    let bit = 1 << (port as u32);
+    mmio::modify(POW_MOD_SEL, 0, bit);
+    mmio::modify(POW_MOD_CTL, bit, 0);
 }
