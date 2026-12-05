@@ -2,12 +2,12 @@
 
 The aim is to load a new program without touching the board: no replugging, no pressing on the header, and in the end no serial cable at all. This page lists every way to get new code onto the board, what each needs, and how far along it is. [boot.md](boot.md) explains the boot steps the methods rely on.
 
-| Method                                    | Cables                     | Reset needed | State                               |
-| ----------------------------------------- | -------------------------- | ------------ | ----------------------------------- |
-| FEL load, reset request over the console  | USB-C and the serial cable | Yes          | Works                               |
-| FEL on core 0, program on core 1          | USB-C only                 | No           | Idea, not tried                     |
-| USB device console, reset and chainloader | USB-C only                 | Optional     | Planned, with the MUSB driver       |
-| Over the air, two slots on the SD card    | None                       | Yes          | Planned, needs SD and Wi-Fi drivers |
+| Method                                    | Cables                     | Reset needed  | State                               |
+| ----------------------------------------- | -------------------------- | ------------- | ----------------------------------- |
+| FEL load, reset request over the console  | USB-C and the serial cable | Yes           | Works                               |
+| FEL on core 0, program on core 1          | USB-C only                 | Yes, over FEL | Works                               |
+| USB device console, reset and chainloader | USB-C only                 | Optional      | Planned, with the MUSB driver       |
+| Over the air, two slots on the SD card    | None                       | Yes           | Planned, needs SD and Wi-Fi drivers |
 
 ## FEL load with a reset request (works today)
 
@@ -27,15 +27,22 @@ Safety nets:
 
 The weak point is the serial cable. Pin 10 carries the reset request, so with poor contact the request is lost and the board has to be replugged. Unsoldered header pins make poor contact; soldering them fixes it, and so does a weight on the board that presses the pins against the side of their holes.
 
-## FEL on core 0, program on core 1 (idea)
+## FEL on core 0, program on core 1, memory console (works)
 
-FEL only ever uses core 0. From FEL, `sunxi-run` could start the program on core 1 and leave the boot ROM's FEL code running on core 0:
+FEL only ever uses core 0. A program that writes its output with `sunxi_hal::memlog` instead of the UART runs on core 1, and the boot ROM's FEL code goes on running on core 0:
 
-- **Console:** the program writes its log to a ring buffer in memory, and `sunxi-run` reads it over FEL several times a second.
-- **Reload:** `sunxi-run` holds core 1 in reset, writes the new program, and releases it. No board reset, so it takes a fraction of a second.
-- **A hung program** doesn't stop FEL on core 0.
+```sh
+cargo run --release --bin hello-fel
+```
 
-It needs no new driver and removes the serial cable. The program has to keep off the USB controller and the SRAM that FEL uses, and starting core 1 needs the CPU power and reset registers and the reset address at `0x08100040` on this die. Untested: it may hit a wall.
+- **Console:** the program writes to a ring buffer at the symbol `SUNXI_LOG`. `sunxi-run` finds the symbol in the ELF and reads the buffer over FEL every 50 ms, so the output looks as the serial console's does, with no serial cable.
+- **Starting the program:** `sunxi-run` powers core 1 up at the program's entry point with the sequence from TF-A's `sunxi_cpu_on`, and checks that FEL still answers.
+- **Reload:** FEL is always there, so `sunxi-run` doesn't need the program's help. It holds core 1 in reset and resets the board with the watchdog, both register writes over FEL; the board is back in FEL and the new program running about 1.4 s later.
+- **A hung program** doesn't stop FEL on core 0, and the watchdog resets the board as before.
+
+Releasing core 1 from reset a second time hangs FEL on core 0, even when core 1 was only running `b .`, and whether it was held in reset or powered off in between (die variant 2; TF-A marks these bits as not understood). That is why a reload resets the whole board rather than only core 1. Reloading without any reset would need that understood.
+
+`--core 1` (to 3) also runs a serial-console program on another core. A memory-console program needs no serial cable, but if one is connected, `sunxi-run` still uses it to ask a program running on core 0 to reset.
 
 ## USB device: console, reset and chainloader (planned)
 
@@ -45,7 +52,7 @@ The dongle needs the USB device controller (MUSB) anyway, to act as a phone towa
 - **Reset** on a USB request, replacing the request on pin 10.
 - **Chainloader:** the program receives a new image over USB and jumps to it, without a reset. rpi-hal does the same over its serial port.
 
-This replaces the core 1 approach once it exists, and the work counts towards the product.
+It would take over from the memory console once it exists, with no reset for a reload, and the work counts towards the product.
 
 ## Over the air (planned, for the product)
 

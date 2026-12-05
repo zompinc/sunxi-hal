@@ -19,11 +19,11 @@
 //! if `--timeout` (default 30 s) passes first.
 //!
 //! With `--core 1` (to 3) the program runs on that core instead, and the boot
-//! ROM's FEL code goes on running on core 0, so the next program loads
-//! without a reset. A program that writes to the memory console
-//! (`sunxi_hal::memlog`, the `SUNXI_LOG` symbol) runs on core 1 unless
-//! `--core` says otherwise, and the runner reads its console over FEL: no
-//! serial cable needed.
+//! ROM's FEL code goes on running on core 0. A program that writes to the
+//! memory console (`sunxi_hal::memlog`, the `SUNXI_LOG` symbol) runs on core 1
+//! unless `--core` says otherwise, and the runner reads its console over FEL:
+//! no serial cable needed. To load the next program, the runner resets the
+//! board through FEL, as starting a core a second time hangs FEL.
 
 mod fel;
 
