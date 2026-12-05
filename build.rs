@@ -1,16 +1,21 @@
 //! Build script: cargo compiles and runs it before building the crate, like
-//! an MSBuild target that runs before compilation. It puts `link.x` on the
-//! linker search path for crates that link against this one, so `-Tlink.x`
-//! in their `.cargo/config.toml` finds it.
+//! an MSBuild target that runs before compilation. It puts the linker
+//! scripts on the linker search path for crates that link against this one:
+//! a program passes `-Tlink.x` (SRAM A1) or `-Tlink-dram.x` (DRAM), and both
+//! include `sections.x`.
 
 use std::{env, fs, path::PathBuf};
+
+const SCRIPTS: [&str; 3] = ["link.x", "link-dram.x", "sections.x"];
 
 fn main() {
     if env::var_os("CARGO_FEATURE_RT").is_none() {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-    fs::copy("link.x", out.join("link.x")).expect("copying link.x to OUT_DIR");
+    for script in SCRIPTS {
+        fs::copy(script, out.join(script)).unwrap_or_else(|e| panic!("copying {script}: {e}"));
+        println!("cargo:rerun-if-changed={script}");
+    }
     println!("cargo:rustc-link-search={}", out.display());
-    println!("cargo:rerun-if-changed=link.x");
 }

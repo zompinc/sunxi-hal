@@ -6,8 +6,10 @@ target = "aarch64-unknown-none-softfloat"
 [target.aarch64-unknown-none-softfloat]
 # With the MMU off all memory is Device memory, where unaligned accesses
 # fault; this target already builds with +strict-align, so none are emitted.
-rustflags = ["-C", "link-arg=-Tlink.x"]
+# Each program's linker script (link.x or link-dram.x) comes from
+# firmware/build.rs.
 # `cargo run --bin <name>` loads the program over USB with the boot ROM's FEL
 # protocol and shows the console (tools/sunxi-run; install with
 # `cargo install --path .` there).
 runner = "sunxi-run"
+

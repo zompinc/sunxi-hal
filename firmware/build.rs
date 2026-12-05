@@ -7,6 +7,9 @@ use std::process::Command;
 
 use nerdbank_gitversioning::{GitContext, GitEngine, VersionOracle};
 
+/// The programs in `src/bin` that run from DRAM rather than SRAM A1.
+const DRAM_PROGRAMS: &[&str] = &["dram-test"];
+
 fn main() {
     let version = nbgv_version().unwrap_or_else(|reason| {
         // Not worth failing a build over, but worth saying why it looks odd.
@@ -15,6 +18,22 @@ fn main() {
             .unwrap_or_else(|| "0.0.0-unknown".to_owned())
     });
     println!("cargo:rustc-env=FIRMWARE_VERSION={version}");
+
+    // Each program links into SRAM A1 (link.x) or, if listed, into DRAM
+    // (link-dram.x); the sunxi-hal crate puts both on the search path.
+    println!("cargo:rerun-if-changed=src/bin");
+    for entry in std::fs::read_dir("src/bin").expect("reading src/bin") {
+        let path = entry.expect("reading src/bin").path();
+        let Some(bin) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let script = if DRAM_PROGRAMS.contains(&bin) {
+            "link-dram.x"
+        } else {
+            "link.x"
+        };
+        println!("cargo:rustc-link-arg-bin={bin}=-T{script}");
+    }
 
     println!("cargo:rerun-if-changed=../version.json");
     // Rerun on a commit or checkout. In a worktree `.git` is a file, so ask
