@@ -53,3 +53,14 @@ pub fn current_el() -> u8 {
     // CurrentEL keeps the level in bits 3:2.
     ((value >> 2) & 0b11) as u8
 }
+
+/// The core this code runs on, 0 to 3.
+#[must_use]
+#[allow(unsafe_code)]
+pub fn core_id() -> u8 {
+    let value: u64;
+    // SAFETY: reads a system register.
+    unsafe { asm!("mrs {}, mpidr_el1", out(reg) value, options(nomem, nostack)) };
+    // Affinity level 0, the core within the cluster.
+    (value & 0b11) as u8
+}
