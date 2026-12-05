@@ -13,9 +13,12 @@
 pub mod ccu;
 pub mod gpio;
 pub mod memlog;
+pub mod mmc;
 mod mmio;
 #[cfg(feature = "rt")]
 pub mod rt;
+pub mod rtc;
+pub mod sdio;
 pub mod timer;
 pub mod uart;
 pub mod watchdog;

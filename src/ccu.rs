@@ -1,4 +1,4 @@
-//! Clock control unit (CCU): bus clock gates and resets.
+//! Clock control unit (CCU): bus clock gates, resets and module clocks.
 //!
 //! Only what the drivers here use so far. The boot ROM leaves the bus clocks
 //! at their reset values: APB2, which clocks the UARTs and I2C, runs from the
@@ -12,6 +12,36 @@ pub const BASE: usize = 0x0300_1000;
 /// The UART bus gate and reset register: bit `n` gates UART `n`, bit
 /// `16 + n` releases its reset.
 const UART_BGR: usize = BASE + 0x90C;
+
+/// The SD/MMC module clocks, one per controller: source in bits 25:24,
+/// divider N (1, 2, 4 or 8) in bits 9:8, divider M (1 to 16) in bits 3:0, and
+/// the gate in bit 31.
+const SMHC0_CLK: usize = BASE + 0x830;
+/// The SD/MMC bus gate and reset register: bit `n` gates controller `n`,
+/// bit `16 + n` releases its reset.
+const SMHC_BGR: usize = BASE + 0x84C;
+
+/// A source for an SD/MMC module clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum MmcSource {
+    /// The 24 MHz oscillator.
+    Osc24M = 0,
+    /// `PLL_PERI0(2X)`, 1.2 GHz once U-Boot's SPL has set the PLL up; the
+    /// boot ROM alone may leave it off.
+    PllPeri0x2 = 1,
+}
+
+impl MmcSource {
+    /// The source's frequency, in Hz.
+    #[must_use]
+    pub const fn hz(self) -> u32 {
+        match self {
+            Self::Osc24M => 24_000_000,
+            Self::PllPeri0x2 => 1_200_000_000,
+        }
+    }
+}
 
 /// The frequency of APB2 as the boot ROM leaves it, in Hz.
 pub const APB2_HZ: u32 = 24_000_000;
@@ -30,4 +60,38 @@ pub fn enable_uart(n: u8) {
     mmio::modify(UART_BGR, gate | reset, 0);
     mmio::modify(UART_BGR, 0, gate);
     mmio::modify(UART_BGR, 0, reset);
+}
+
+/// Opens the bus clock gate of SD/MMC controller `n` and takes it out of
+/// reset.
+///
+/// # Panics
+///
+/// If `n` is not 0 to 2.
+pub fn enable_mmc(n: u8) {
+    assert!(n <= 2, "the H616 has SD/MMC controllers 0 to 2");
+    let gate = 1 << n;
+    let reset = 1 << (16 + n);
+    mmio::modify(SMHC_BGR, gate | reset, 0);
+    mmio::modify(SMHC_BGR, 0, gate);
+    mmio::modify(SMHC_BGR, 0, reset);
+}
+
+/// Sets SD/MMC controller `n`'s module clock to `source / div_n / div_m`, and
+/// turns it on; returns the rate in Hz. In the new timing mode the
+/// controller halves it again for the card.
+///
+/// # Panics
+///
+/// If `n` is not 0 to 2, `div_n` not 1, 2, 4 or 8, or `div_m` not 1 to 16.
+#[must_use]
+pub fn set_mmc_clock(n: u8, source: MmcSource, div_n: u32, div_m: u32) -> u32 {
+    assert!(n <= 2, "the H616 has SD/MMC controllers 0 to 2");
+    assert!(matches!(div_n, 1 | 2 | 4 | 8) && (1..=16).contains(&div_m));
+    let reg = SMHC0_CLK + usize::from(n) * 4;
+    let value = ((source as u32) << 24) | (div_n.trailing_zeros() << 8) | (div_m - 1);
+    // Change the dividers with the gate shut, then open it.
+    mmio::write(reg, value);
+    mmio::write(reg, value | (1 << 31));
+    source.hz() / div_n / div_m
 }
