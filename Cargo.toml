@@ -12,11 +12,16 @@ categories = ["embedded", "no-std", "hardware-support"]
 publish = false
 
 [dependencies]
+# The `embedded-io` feature: the UWE5622's Bluetooth as an H4 byte stream,
+# which bt-hci based host stacks (bt-classic) take as their transport.
+embedded-io       = { version = "0.7", optional = true }
+embedded-io-async = { version = "0.7", optional = true }
 
 [features]
 default = ["rt"]
 # Boot code (`_start`), the linker script and the `entry!` macro.
 rt = []
+embedded-io = ["dep:embedded-io", "dep:embedded-io-async"]
 
 [lints]
 workspace = true

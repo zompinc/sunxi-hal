@@ -66,6 +66,14 @@ impl From<sdio::Error> for Error {
     }
 }
 
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self, f)
+    }
+}
+
+impl core::error::Error for Error {}
+
 impl From<bt_ini::Error> for Error {
     fn from(e: bt_ini::Error) -> Self {
         Self::Ini(e)
@@ -207,6 +215,22 @@ impl Bluetooth {
         Ok(())
     }
 
+    /// Hands each channel 17 payload, as the chip sent it, to `on_bytes`:
+    /// raw H4 bytes, which may hold several HCI packets or part of one.
+    ///
+    /// # Errors
+    ///
+    /// If a transfer fails.
+    pub fn poll_raw(&mut self, mut on_bytes: impl FnMut(&[u8])) -> Result<(), Error> {
+        let Self { card, fifo, .. } = self;
+        uwe5622::poll(card, fifo, |packet| {
+            if packet.channel == CHANNEL_RX {
+                on_bytes(packet.payload);
+            }
+        })?;
+        Ok(())
+    }
+
     /// Sends command `opcode` with `params` and waits up to 5 s for its
     /// Command Complete or Command Status, which it copies into `reply`
     /// (whole H4 packet) and returns. Other packets meanwhile go to
@@ -291,5 +315,168 @@ impl Bluetooth {
         // Mode 0 (dual: BR/EDR and LE), then 1 = enable.
         self.command(VENDOR_ENABLE, &[0, 0, 1], &mut reply, &mut on_other)?;
         Ok(())
+    }
+}
+
+/// The controller as an H4 byte stream, for host stacks built on bt-hci
+/// (such as bt-classic): what is written is cut into H4 packets and sent
+/// on channel 3, and what channel 17 brings is read back byte for byte.
+/// Run the vendor init on the [`Bluetooth`] first.
+#[cfg(feature = "embedded-io")]
+pub struct H4Port {
+    bt: Bluetooth,
+    tx: [u8; MAX_H4],
+    tx_len: usize,
+    rx: [u8; RX_QUEUE],
+    rx_start: usize,
+    rx_end: usize,
+}
+
+/// Bytes of received H4 data kept until the host reads them: more than one
+/// FIFO read can bring.
+#[cfg(feature = "embedded-io")]
+const RX_QUEUE: usize = 8 * uwe5622::BLOCK_SIZE as usize;
+
+#[cfg(feature = "embedded-io")]
+impl H4Port {
+    /// Wraps a controller that has had its vendor init.
+    #[must_use]
+    pub fn new(bt: Bluetooth) -> Self {
+        Self {
+            bt,
+            tx: [0; MAX_H4],
+            tx_len: 0,
+            rx: [0; RX_QUEUE],
+            rx_start: 0,
+            rx_end: 0,
+        }
+    }
+
+    /// The length of the H4 packet whose start is buffered, once its header
+    /// is complete.
+    fn tx_packet_len(&self) -> Option<usize> {
+        let p = &self.tx[..self.tx_len];
+        match *p.first()? {
+            h4::COMMAND => p.get(3).map(|&len| 4 + usize::from(len)),
+            h4::ACL => p
+                .get(3..5)
+                .map(|n| 5 + usize::from(u16::from_le_bytes([n[0], n[1]]))),
+            h4::SCO => p.get(3).map(|&len| 4 + usize::from(len)),
+            _ => Some(1),
+        }
+    }
+
+    /// Moves what the chip has sent into the receive queue.
+    fn fill(&mut self) -> Result<(), Error> {
+        let Self {
+            bt,
+            rx,
+            rx_start,
+            rx_end,
+            ..
+        } = self;
+        if *rx_start == *rx_end {
+            *rx_start = 0;
+            *rx_end = 0;
+        }
+        let mut overflow = 0;
+        bt.poll_raw(|bytes| {
+            let room = rx.len() - *rx_end;
+            let n = bytes.len().min(room);
+            rx[*rx_end..*rx_end + n].copy_from_slice(&bytes[..n]);
+            *rx_end += n;
+            overflow += bytes.len() - n;
+        })?;
+        self.bt.rx.dropped += overflow;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "embedded-io")]
+impl embedded_io::Error for Error {
+    fn kind(&self) -> embedded_io::ErrorKind {
+        embedded_io::ErrorKind::Other
+    }
+}
+
+#[cfg(feature = "embedded-io")]
+impl embedded_io::ErrorType for H4Port {
+    type Error = Error;
+}
+
+#[cfg(feature = "embedded-io")]
+impl embedded_io_async::Read for H4Port {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while self.rx_start == self.rx_end {
+            self.fill()?;
+            if self.rx_start == self.rx_end {
+                YieldNow(false).await;
+            }
+        }
+        let n = buf.len().min(self.rx_end - self.rx_start);
+        buf[..n].copy_from_slice(&self.rx[self.rx_start..self.rx_start + n]);
+        self.rx_start += n;
+        Ok(n)
+    }
+}
+
+#[cfg(feature = "embedded-io")]
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "SDIO writes block; the trait is async for other transports"
+)]
+impl embedded_io_async::Write for H4Port {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+        let mut used = 0;
+        while used < buf.len() {
+            let want = self.tx_packet_len().unwrap_or(self.tx_len + 1).min(MAX_H4);
+            let take = (want - self.tx_len).min(buf.len() - used);
+            self.tx[self.tx_len..self.tx_len + take].copy_from_slice(&buf[used..used + take]);
+            self.tx_len += take;
+            used += take;
+            if let Some(len) = self.tx_packet_len()
+                && self.tx_len >= len
+            {
+                let kind = self.tx[0];
+                let result = match kind {
+                    h4::COMMAND | h4::ACL | h4::SCO => self.bt.send(kind, &self.tx[1..len]),
+                    // Not an H4 type: drop the byte rather than send junk.
+                    _ => Ok(()),
+                };
+                self.tx_len = 0;
+                result?;
+            }
+        }
+        Ok(used)
+    }
+
+    async fn flush(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// A future that is pending once, so a polling executor runs the other
+/// tasks before this one tries again.
+#[cfg(feature = "embedded-io")]
+struct YieldNow(bool);
+
+#[cfg(feature = "embedded-io")]
+impl core::future::Future for YieldNow {
+    type Output = ();
+
+    fn poll(
+        mut self: core::pin::Pin<&mut Self>,
+        cx: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<()> {
+        if self.0 {
+            core::task::Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            core::task::Poll::Pending
+        }
     }
 }
