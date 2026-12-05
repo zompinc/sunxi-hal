@@ -286,7 +286,13 @@ fn run() -> Result<bool> {
     reach_fel(&mut *port)?;
     port.clear(serialport::ClearBuffer::Input)
         .map_err(|e| e.to_string())?;
-    load(&program)?;
+    if let Err(e) = load(&program) {
+        // What reached the console says how far the load got: U-Boot's SPL
+        // reports each step there.
+        eprintln!("sunxi-run: console output since the load began:");
+        console(&mut *port, &["\u{0}".to_owned()], Duration::from_secs(1));
+        return Err(e);
+    }
     Ok(console(&mut *port, &args.until, args.timeout))
 }
 

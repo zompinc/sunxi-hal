@@ -35,6 +35,8 @@ const SPL_ADDR: u32 = 0x20000;
 const SWAP_BUF: u32 = 0x52A00;
 const SWAP_SIZE: u32 = 0x1000;
 /// Where the code that calls the SPL goes, just above [`SWAP_BUF`].
+/// What replaces "eGON.BT0" in an SPL started over FEL, as sunxi-tools does.
+const SPL_FEL_MAGIC: &[u8; 8] = b"eGON.FEL";
 const THUNK_ADDR: u32 = 0x53A00;
 /// An SPL must end below [`SWAP_BUF`].
 const SPL_MAX: usize = (SWAP_BUF - SPL_ADDR) as usize;
@@ -242,14 +244,21 @@ impl Fel {
     /// programs can then be written there.
     pub fn run_spl(&mut self, spl: &[u8]) -> Result<()> {
         let len = check_egon(spl)?;
-        let spl = &spl[..len];
+        // Without "eGON.BT0" in its header the SPL knows FEL started it, and
+        // returns to FEL rather than loading U-Boot from the boot media the
+        // header names. Only the boot ROM checks the checksum.
+        let mut spl = spl[..len].to_vec();
+        spl[4..12].copy_from_slice(SPL_FEL_MAGIC);
+        let spl = &spl[..];
         // The boot ROM's MMU must be off, as sunxi-tools requires for the
         // H616; with it on, the SPL would run with the ROM's mappings.
-        let sctlr = self.run_word(&[
-            0xEE11_0F10, // mrc p15, 0, r0, c1, c0, 0   @ SCTLR
-            0xE58F_0000, // str r0, [pc]                @ into the word below
-            0xE12F_FF1E, // bx  lr
-        ])?;
+        let sctlr = self
+            .run_word(&[
+                0xEE11_0F10, // mrc p15, 0, r0, c1, c0, 0   @ SCTLR
+                0xE58F_0000, // str r0, [pc]                @ into the word below
+                0xE12F_FF1E, // bx  lr
+            ])
+            .map_err(|e| format!("reading SCTLR: {e}"))?;
         if sctlr & 1 != 0 {
             return Err(format!(
                 "the boot ROM's MMU is on (SCTLR {sctlr:#x}); not supported"
@@ -296,14 +305,18 @@ impl Fel {
             SWAP_BUF,
             SWAP_SIZE,
         ]);
-        self.write(THUNK_ADDR, &thunk)?;
-        self.exec(THUNK_ADDR)?;
+        self.write(THUNK_ADDR, &thunk)
+            .map_err(|e| format!("writing the thunk: {e}"))?;
+        self.exec(THUNK_ADDR)
+            .map_err(|e| format!("running the SPL: {e}"))?;
         // sunxi-tools waits here too, for reasons it does not know either.
         std::thread::sleep(Duration::from_millis(250));
 
-        // On success the SPL overwrites its header's magic.
-        let magic = self.read(SPL_ADDR + 4, 8)?;
-        if magic != b"eGON.FEL" {
+        // On failure the SPL leaves an error code in place of the magic.
+        let magic = self
+            .read(SPL_ADDR + 4, 8)
+            .map_err(|e| format!("the SPL did not return to FEL: {e}"))?;
+        if magic != SPL_FEL_MAGIC {
             return Err(format!(
                 "the SPL did not return to FEL (found {:?} at {:#x})",
                 String::from_utf8_lossy(&magic),
