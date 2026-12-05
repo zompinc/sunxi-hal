@@ -4,16 +4,16 @@ Bare-metal Rust drivers for the Allwinner H618 (4 x Cortex-A53) on the Orange Pi
 
 ## Status
 
-| Piece                                 | State                            |
-| ------------------------------------- | -------------------------------- |
-| Boot (`_start`, linker script)        | Written, not yet run on hardware |
-| Pin mux, UART0 console, generic timer | Written, not yet run on hardware |
-| Watchdog reset                        | Written, not yet run on hardware |
-| FEL loader (`sunxi-run`)              | Written, not yet run on hardware |
-| DRAM, MMU, interrupts (GIC), embassy  | Not started                      |
-| SD/MMC host (SD card and SDIO)        | Not started                      |
-| Wi-Fi and Bluetooth (UWE5622)         | Not started                      |
-| USB device (MUSB)                     | Not started                      |
+| Piece                                 | State                         |
+| ------------------------------------- | ----------------------------- |
+| Boot (`_start`, linker script)        | Runs on the Orange Pi Zero 2W |
+| Pin mux, UART0 console, generic timer | Runs on the Orange Pi Zero 2W |
+| Watchdog reset                        | Runs on the Orange Pi Zero 2W |
+| FEL loader (`sunxi-run`)              | Runs on the Orange Pi Zero 2W |
+| DRAM, MMU, interrupts (GIC), embassy  | Not started                   |
+| SD/MMC host (SD card and SDIO)        | Not started                   |
+| Wi-Fi and Bluetooth (UWE5622)         | Not started                   |
+| USB device (MUSB)                     | Not started                   |
 
 Programs run in SRAM A1 for now (up to about 160 KiB), started at EL3 in AArch64 on core 0 with the MMU and caches off. DRAM comes next, through mainline U-Boot's SPL.
 
@@ -36,7 +36,7 @@ cargo install cargo-binutils
 pnpm install   # pre-commit hook
 ```
 
-Wire a 3.3 V USB-UART adapter to the header: its RX to pin 8, TX to pin 10, GND to pin 6. Connect the board's USB-C port to the PC for FEL.
+Wire a 3.3 V USB-UART adapter to the header: its RX to pin 8, TX to pin 10, GND to pin 6. Connect the PC to the USB-C port at the board's edge for FEL: it is both the power input and the OTG port, while the other USB-C port is host-only.
 
 ### A card that boots into FEL
 

@@ -50,11 +50,11 @@ pub struct Fel {
     inp: nusb::Endpoint<Bulk, In>,
 }
 
-/// Whether a FEL device is on the bus.
+/// Whether a FEL device is on the bus and answering. Being listed is not
+/// enough: Windows keeps listing the device after the boot ROM has handed
+/// the core to a program, and every transfer to it then fails.
 pub fn present() -> bool {
-    nusb::list_devices()
-        .wait()
-        .is_ok_and(|mut devices| devices.any(|d| d.vendor_id() == VID && d.product_id() == PID))
+    Fel::open().and_then(|mut fel| fel.soc_id()).is_ok()
 }
 
 impl Fel {
@@ -251,9 +251,15 @@ impl Fel {
             rmr_mode,
         ]);
         self.write(SCRATCH, &code)?;
-        // The core resets before the boot ROM can send the FEL status, so
-        // don't ask for it; the console shows whether the program started.
-        self.fel_request(FEL_EXEC, SCRATCH, 0)
+        // The boot ROM runs the code only once the FEL status is read, as
+        // sunxi-tools' aw_rmr_request does; without the read the core never
+        // resets. The status may not arrive before the reset, so a failed
+        // read is not an error: the console shows whether the program started.
+        self.fel_request(FEL_EXEC, SCRATCH, 0)?;
+        if let Err(e) = self.fel_status() {
+            eprintln!("sunxi-run: no FEL status after the start request ({e}); expected");
+        }
+        Ok(())
     }
 }
 
