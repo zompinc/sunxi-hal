@@ -62,6 +62,11 @@ const R_CPUCFG_POWEROFF_GATING: u32 = 0x0700_0444;
 const R_CPUCFG_POWER_CLAMP: u32 = 0x0700_0450;
 const R_CPUCFG_CPU_UNK: u32 = 0x0700_0470;
 
+/// The watchdog's control, configuration and mode registers (`sunxi_hal::watchdog`).
+const WDOG_CTRL: u32 = 0x0300_90B0;
+const WDOG_CFG: u32 = 0x0300_90B4;
+const WDOG_MODE: u32 = 0x0300_90B8;
+
 const USB_TIMEOUT: Duration = Duration::from_secs(10);
 
 const AW_USB_READ: u16 = 0x11;
@@ -300,22 +305,44 @@ impl Fel {
         }
     }
 
-    /// Powers `core` (1 to 3) off, as TF-A's `sunxi_cpu_off` does; harmless
-    /// if it is off already.
-    pub fn stop_core(&mut self, core: u32) -> Result<()> {
+    /// Whether `core` (1 to 3) is out of reset: running a program from an
+    /// earlier run, alongside FEL.
+    pub fn core_running(&mut self, core: u32) -> Result<bool> {
         assert!((1..=3).contains(&core), "core 0 runs FEL");
-        let bit = 1 << core;
-        if self.die_variant()? == 0 {
-            self.modify(CPUCFG_DBG_REG0, bit, 0)?;
-            self.modify(R_CPUCFG_POWEROFF_GATING, 0, bit)?;
-            self.modify(R_CPUCFG_POWERON_RST, bit, 0)?;
+        Ok(if self.die_variant()? == 0 {
+            self.readl(CPUCFG_RST_CTRL)? & (1 << core) != 0
         } else {
-            let unk = R_CPUCFG_CPU_UNK + 4 * core;
-            self.modify(C0_CPU_CTRL + 4 * core, 1 << 8, 0)?;
-            self.modify(unk, 0, 0b10)?;
-            self.modify(unk, 1, 0)?;
+            self.readl(C0_CPU_CTRL + 4 * core)? & 1 != 0
+        })
+    }
+
+    /// Resets the whole board with the watchdog, half a second from now;
+    /// with `fel-sdboot.sunxi` on the SD card it comes back in FEL.
+    ///
+    /// The way to stop a program on another core: holding that core in
+    /// reset, or powering it off as TF-A's `sunxi_cpu_off` does, and
+    /// starting it again hangs FEL on core 0 (die variant 2), even when the
+    /// core was only running `b .`.
+    pub fn reset_board(&mut self) -> Result<()> {
+        // Hold the other cores in reset first, so that none of them goes on
+        // feeding the watchdog. (Holding is fine; starting one again is not.)
+        let variant = self.die_variant()?;
+        for core in 1..=3 {
+            if variant == 0 {
+                self.modify(CPUCFG_RST_CTRL, 1 << core, 0)?;
+            } else {
+                self.modify(C0_CPU_CTRL + 4 * core, 1, 0)?;
+            }
         }
-        self.writel(R_CPUCFG_POWER_CLAMP + 4 * core, 0xFF)
+        self.writel(WDOG_CFG, 1)?; // a timeout resets the system
+        // Enabled with the shortest interval, 0.5 s. A count already past it
+        // resets the board at once, so FEL may never answer this one.
+        if let Err(e) = self.writel(WDOG_MODE, 1) {
+            eprintln!("sunxi-run: the board reset before FEL answered ({e}); expected");
+            return Ok(());
+        }
+        let _ = self.writel(WDOG_CTRL, (0xA57 << 1) | 1); // restart the count
+        Ok(())
     }
 
     /// Ramps a core's power switch on in steps, as Allwinner's code does.

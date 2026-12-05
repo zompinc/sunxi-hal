@@ -12,6 +12,7 @@
 
 pub mod ccu;
 pub mod gpio;
+pub mod memlog;
 mod mmio;
 #[cfg(feature = "rt")]
 pub mod rt;

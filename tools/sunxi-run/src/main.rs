@@ -20,11 +20,14 @@
 //!
 //! With `--core 1` (to 3) the program runs on that core instead, and the boot
 //! ROM's FEL code goes on running on core 0, so the next program loads
-//! without a reset.
+//! without a reset. A program that writes to the memory console
+//! (`sunxi_hal::memlog`, the `SUNXI_LOG` symbol) runs on core 1 unless
+//! `--core` says otherwise, and the runner reads its console over FEL: no
+//! serial cable needed.
 
 mod fel;
 
-use object::{Object, ObjectSegment};
+use object::{Object, ObjectSegment, ObjectSymbol};
 use std::{
     env,
     process::{Command, ExitCode},
@@ -53,7 +56,7 @@ struct Args {
     port: Option<String>,
     until: Vec<String>,
     timeout: Duration,
-    core: u32,
+    core: Option<u32>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -62,7 +65,7 @@ fn parse_args() -> Result<Args> {
     let mut port = None;
     let mut until = Vec::new();
     let mut timeout = Duration::from_secs(30);
-    let mut core = 0;
+    let mut core = None;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -73,11 +76,12 @@ fn parse_args() -> Result<Args> {
             "--port" => port = Some(value("--port")?),
             "--core" => {
                 let s = value("--core")?;
-                core = s
-                    .parse()
-                    .ok()
-                    .filter(|c| (0..=3).contains(c))
-                    .ok_or(format!("bad --core {s}: 0 to 3"))?;
+                core = Some(
+                    s.parse()
+                        .ok()
+                        .filter(|c| (0..=3).contains(c))
+                        .ok_or(format!("bad --core {s}: 0 to 3"))?,
+                );
             }
             "--until" => until = value("--until")?.split('|').map(String::from).collect(),
             "--timeout" => {
@@ -105,7 +109,13 @@ struct Program {
     base: u32,
     image: Vec<u8>,
     entry: u32,
+    /// Where its memory console is, if it has one.
+    log: Option<u32>,
 }
+
+/// The memory console's header, as `sunxi_hal::memlog` lays it out.
+const LOG_MAGIC: u32 = u32::from_le_bytes(*b"SXLG");
+const LOG_HEADER: u32 = 16;
 
 fn load_elf(path: &str) -> Result<Program> {
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
@@ -141,11 +151,17 @@ fn load_elf(path: &str) -> Result<Program> {
         let off = usize::try_from(addr - base).map_err(too_big)?;
         image[off..off + bytes.len()].copy_from_slice(bytes);
     }
-    // LOAD_RANGE is below 4 GiB, so both fit.
+    let log = file
+        .symbols()
+        .find(|s| s.name() == Ok("SUNXI_LOG"))
+        .map(|s| u32::try_from(s.address()).map_err(too_big))
+        .transpose()?;
+    // The ranges are below 4 GiB, so these fit.
     Ok(Program {
         base: u32::try_from(base).map_err(too_big)?,
         image,
         entry: u32::try_from(file.entry()).map_err(too_big)?,
+        log,
     })
 }
 
@@ -182,14 +198,16 @@ fn wait_for_fel(limit: Duration) -> bool {
 
 /// Gets the board into FEL: it may be there already, running a program that
 /// resets on request, or in need of a power cycle.
-fn reach_fel(port: &mut dyn serialport::SerialPort) -> Result<()> {
+fn reach_fel(port: Option<&mut Box<dyn serialport::SerialPort>>) -> Result<()> {
     if fel::present() {
         return Ok(());
     }
-    eprintln!("sunxi-run: no FEL device; asking the running program to reset");
-    port.write_all(RESET_REQUEST).map_err(|e| e.to_string())?;
-    if wait_for_fel(FEL_WAIT) {
-        return Ok(());
+    if let Some(port) = port {
+        eprintln!("sunxi-run: no FEL device; asking the running program to reset");
+        port.write_all(RESET_REQUEST).map_err(|e| e.to_string())?;
+        if wait_for_fel(FEL_WAIT) {
+            return Ok(());
+        }
     }
     let Ok(cycle) = env::var("SUNXI_POWER_CYCLE") else {
         return Err(
@@ -224,19 +242,15 @@ fn shell(command: &str) -> Command {
     }
 }
 
-fn load(program: &Program, core: u32) -> Result<()> {
-    let mut fel = fel::Fel::open()?;
-    let soc = fel.soc_id()?;
+fn load(fel: &mut fel::Fel, program: &Program, core: u32) -> Result<()> {
+    let soc = fel
+        .soc_id()
+        .map_err(|e| format!("reading the SoC id: {e}"))?;
     if soc != fel::SOC_H616 {
         return Err(format!(
             "the SoC is {soc:#06x}, not an H616/H618 ({:#06x})",
             fel::SOC_H616
         ));
-    }
-    // A program from an earlier run may still be running on another core,
-    // alongside FEL.
-    for other in 1..=3 {
-        fel.stop_core(other)?;
     }
     if DRAM_RANGE.contains(&u64::from(program.base)) {
         let path = env::var("SUNXI_SPL").map_err(|_| {
@@ -253,7 +267,8 @@ fn load(program: &Program, core: u32) -> Result<()> {
         );
     }
     let start = Instant::now();
-    fel.write(program.base, &program.image)?;
+    fel.write(program.base, &program.image)
+        .map_err(|e| format!("writing the program: {e}"))?;
     // Read it back: a cheap check that FEL wrote where the program expects.
     if fel.read(program.base, program.image.len())? != program.image {
         return Err("the program read back from SRAM differs from what was written".into());
@@ -265,6 +280,10 @@ fn load(program: &Program, core: u32) -> Result<()> {
         start.elapsed().as_secs_f64(),
         program.entry
     );
+    if let Some(log) = program.log {
+        // So the console shows nothing until this program sets it up.
+        fel.write(log, &[0; LOG_HEADER as usize])?;
+    }
     if core == 0 {
         fel.start_aarch64(program.entry)
     } else {
@@ -277,20 +296,68 @@ fn load(program: &Program, core: u32) -> Result<()> {
     }
 }
 
+/// Where the console's bytes come from.
+enum Console {
+    Serial(Box<dyn serialport::SerialPort>),
+    /// The memory console, read over FEL; `seen` counts the bytes shown.
+    Memory {
+        fel: fel::Fel,
+        addr: u32,
+        seen: u32,
+    },
+}
+
+impl Console {
+    /// Returns the bytes that arrived since the last call, waiting a little
+    /// if none did.
+    fn read(&mut self) -> Result<Vec<u8>> {
+        match self {
+            Console::Serial(port) => {
+                let mut buf = [0u8; 256];
+                let n = port.read(&mut buf).unwrap_or(0);
+                Ok(buf[..n].to_vec())
+            }
+            Console::Memory { fel, addr, seen } => {
+                let header = fel.read(*addr, LOG_HEADER as usize)?;
+                let word = |i: usize| {
+                    u32::from_le_bytes(header[4 * i..4 * i + 4].try_into().expect("4 bytes"))
+                };
+                let (size, head) = (word(1), word(2));
+                if word(0) != LOG_MAGIC || size == 0 || head == *seen {
+                    std::thread::sleep(Duration::from_millis(50));
+                    return Ok(Vec::new());
+                }
+                let mut out = Vec::new();
+                let behind = head.wrapping_sub(*seen);
+                if behind > size {
+                    out.extend(format!("[sunxi-run: lost {} bytes]\n", behind - size).bytes());
+                    *seen = head.wrapping_sub(size);
+                }
+                // Up to two reads: to the end of the ring, then from its start.
+                while *seen != head {
+                    let at = *seen % size;
+                    let len = head.wrapping_sub(*seen).min(size - at);
+                    out.extend(fel.read(*addr + LOG_HEADER + at, len as usize)?);
+                    *seen = seen.wrapping_add(len);
+                }
+                Ok(out)
+            }
+        }
+    }
+}
+
 /// Prints console lines; returns whether a line matched `until`.
-fn console(port: &mut dyn serialport::SerialPort, until: &[String], timeout: Duration) -> bool {
+fn console(source: &mut Console, until: &[String], timeout: Duration) -> Result<bool> {
     let start = Instant::now();
     let mut line = Vec::new();
-    let mut buf = [0u8; 256];
     while until.is_empty() || start.elapsed() < timeout {
-        let Ok(n) = port.read(&mut buf) else { continue };
-        for &b in &buf[..n] {
+        for b in source.read()? {
             match b {
                 b'\n' => {
                     let text = String::from_utf8_lossy(&line);
                     println!("[{:8.3}] {text}", start.elapsed().as_secs_f64());
                     if until.iter().any(|u| text.contains(u.as_str())) {
-                        return true;
+                        return Ok(true);
                     }
                     line.clear();
                 }
@@ -299,30 +366,86 @@ fn console(port: &mut dyn serialport::SerialPort, until: &[String], timeout: Dur
             }
         }
     }
-    false
+    Ok(false)
 }
 
 fn run() -> Result<bool> {
     let args = parse_args()?;
     let program = load_elf(&args.elf)?;
-    let name = pick_port(args.port)?;
-    // Open the console first, so nothing the program prints is lost.
-    let mut port = serialport::new(&name, BAUD)
-        .timeout(Duration::from_millis(50))
-        .open()
-        .map_err(|e| format!("{name}: {e}"))?;
-    eprintln!("sunxi-run: {} on {name}", args.elf);
-    reach_fel(&mut *port)?;
-    port.clear(serialport::ClearBuffer::Input)
-        .map_err(|e| e.to_string())?;
-    if let Err(e) = load(&program, args.core) {
+    let core = match (args.core, program.log) {
+        (Some(0), Some(_)) => {
+            return Err("a program with a memory console needs --core 1 to 3, \
+                        so that FEL can read it"
+                .into());
+        }
+        (Some(core), _) => core,
+        (None, Some(_)) => 1,
+        (None, None) => 0,
+    };
+    // The serial console: needed to show a program without a memory
+    // console, and otherwise only to ask a running program to reset.
+    let port = match pick_port(args.port) {
+        Ok(name) => {
+            // Open it first, so nothing the program prints is lost.
+            let port = serialport::new(&name, BAUD)
+                .timeout(Duration::from_millis(50))
+                .open()
+                .map_err(|e| format!("{name}: {e}"));
+            match (port, program.log) {
+                (Ok(port), _) => Some((name, port)),
+                (Err(e), None) => return Err(e),
+                (Err(_), Some(_)) => None,
+            }
+        }
+        Err(e) if program.log.is_none() => return Err(e),
+        Err(_) => None,
+    };
+    match &port {
+        Some((name, _)) => eprintln!("sunxi-run: {} on {name}", args.elf),
+        None => eprintln!("sunxi-run: {}", args.elf),
+    }
+    let mut port = port.map(|(_, port)| port);
+    reach_fel(port.as_mut())?;
+    if let Some(port) = &mut port {
+        port.clear(serialport::ClearBuffer::Input)
+            .map_err(|e| e.to_string())?;
+    }
+    let mut fel = fel::Fel::open()?;
+    // A program from an earlier run may still be running on another core,
+    // alongside FEL; the board has to be reset to stop it.
+    for other in 1..=3 {
+        if fel.core_running(other)? {
+            eprintln!("sunxi-run: core {other} is running a program; resetting the board");
+            fel.reset_board()?;
+            drop(fel);
+            // Give the watchdog time to fire before looking for FEL again.
+            std::thread::sleep(Duration::from_millis(700));
+            if !wait_for_fel(FEL_WAIT) {
+                return Err("no FEL device after resetting the board".into());
+            }
+            fel = fel::Fel::open()?;
+            break;
+        }
+    }
+    if let Err(e) = load(&mut fel, &program, core) {
         // What reached the console says how far the load got: U-Boot's SPL
         // reports each step there.
-        eprintln!("sunxi-run: console output since the load began:");
-        console(&mut *port, &["\u{0}".to_owned()], Duration::from_secs(1));
+        if let Some(port) = port {
+            eprintln!("sunxi-run: console output since the load began:");
+            console(
+                &mut Console::Serial(port),
+                &["\u{0}".to_owned()],
+                Duration::from_secs(1),
+            )?;
+        }
         return Err(e);
     }
-    Ok(console(&mut *port, &args.until, args.timeout))
+    let mut source = match (program.log, port) {
+        (Some(addr), _) => Console::Memory { fel, addr, seen: 0 },
+        (None, Some(port)) => Console::Serial(port),
+        (None, None) => unreachable!("a program without a memory console needs the port"),
+    };
+    console(&mut source, &args.until, args.timeout)
 }
 
 fn main() -> ExitCode {
