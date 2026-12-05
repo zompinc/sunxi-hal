@@ -377,3 +377,193 @@ pub fn packets(buf: &[u8], trailer: Trailer) -> impl Iterator<Item = Packet<'_>>
         }
     })
 }
+
+// The whole bring-up, and polling for packets.
+
+/// Where the firmware image goes in the chip.
+pub const LOAD_ADDR: u32 = 0x4050_0000;
+/// Bit 0 holds the chip's CPU in reset.
+const CPU_RESET: u32 = 0x4008_8288;
+/// The CCCR's interrupt enable and interrupt pending registers.
+const CCCR_INT_ENABLE: u32 = 0x04;
+const CCCR_INT_PENDING: u32 = 0x05;
+/// The SDIO clock once the card is up.
+const CLOCK_HZ: u32 = 12_000_000;
+
+/// Why [`boot`] failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootError {
+    /// An SDIO transfer failed.
+    Sdio(sdio::Error),
+    /// The chip ID is not a UWE5622's.
+    WrongChip(u32),
+    /// The firmware did not reach ready within 3 s; the last state seen.
+    NotReady(u32),
+}
+
+impl From<sdio::Error> for BootError {
+    fn from(e: sdio::Error) -> Self {
+        Self::Sdio(e)
+    }
+}
+
+impl From<crate::mmc::Error> for BootError {
+    fn from(e: crate::mmc::Error) -> Self {
+        Self::Sdio(e.into())
+    }
+}
+
+/// Powers the module up, loads `firmware` (`wcnmodem.bin`), starts it and
+/// runs the handshake until the firmware is ready for packets. Calls `tick`
+/// now and then, to feed a watchdog. Takes about 2 s, most of it the
+/// firmware write.
+///
+/// # Errors
+///
+/// See [`BootError`].
+pub fn boot(firmware: &[u8], mut tick: impl FnMut()) -> Result<Sdio, BootError> {
+    use crate::ccu::MmcSource;
+    use crate::mmc::Mmc;
+
+    power_up();
+    let mut mmc = Mmc::new(1);
+    mmc.set_clock(MmcSource::Osc24M, 400_000)?;
+    let mut card = Sdio::init(mmc)?;
+    card.set_4bit()?;
+    card.mmc().set_clock(MmcSource::Osc24M, CLOCK_HZ)?;
+    card.enable_function(1)?;
+    card.set_block_size(1, BLOCK_SIZE)?;
+    let id = read_word(&mut card, CHIP_ID)?;
+    if id & !0xF != 0x2355_B000 {
+        return Err(BootError::WrongChip(id));
+    }
+
+    for (i, chunk) in firmware.chunks(32 * 1024).enumerate() {
+        write(
+            &mut card,
+            LOAD_ADDR + offset(i * 32 * 1024),
+            Addressing::Incrementing,
+            chunk,
+        )?;
+        tick();
+    }
+    let reset = read_word(&mut card, CPU_RESET)?;
+    write_word(&mut card, CPU_RESET, reset & !1)?;
+
+    let start = timer::now_us();
+    let mut last = 0;
+    while timer::now_us() - start < 3_000_000 {
+        let sync = read_sync(&mut card)?;
+        last = u32::from_le_bytes([sync[0], sync[1], sync[2], sync[3]]);
+        match last {
+            state::CONFIG_WAITING => write_config(&mut card, CONFIG_POLLED)?,
+            state::VERIFY_WAITING => answer_verify(&mut card, &sync)?,
+            state::READY => {
+                // The card flags waiting packets in CCCR 0x05 once its
+                // function 1 interrupt is enabled; the host polls that.
+                card.write_byte(0, CCCR_INT_ENABLE, 0b11)?;
+                return Ok(card);
+            }
+            _ => {
+                timer::delay_us(20_000);
+                tick();
+            }
+        }
+    }
+    Err(BootError::NotReady(last))
+}
+
+/// Receives every packet the chip has waiting, if it flags any, and hands
+/// each to `on_packet`. `buf` must hold at least [`RX_FIRST`] bytes; a
+/// larger one takes more per read. Returns the number of packets.
+///
+/// # Errors
+///
+/// If a transfer fails.
+pub fn poll(
+    card: &mut Sdio,
+    buf: &mut [u8],
+    mut on_packet: impl FnMut(Packet<'_>),
+) -> Result<usize, sdio::Error> {
+    if card.read_byte(0, CCCR_INT_PENDING)? & 0b10 == 0 {
+        return Ok(0);
+    }
+    let whole = buf.len() / usize::from(BLOCK_SIZE) * usize::from(BLOCK_SIZE);
+    let mut size = RX_FIRST;
+    let mut count = 0;
+    loop {
+        let read = size.min(whole);
+        let trailer = receive(card, &mut buf[..read])?;
+        for packet in packets(&buf[..read], trailer) {
+            on_packet(packet);
+            count += 1;
+        }
+        if trailer.pending == 0 {
+            return Ok(count);
+        }
+        size = trailer.next_read();
+    }
+}
+
+/// Why [`at`] failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtError {
+    /// An SDIO transfer failed.
+    Sdio(sdio::Error),
+    /// The command is longer than a packet allows.
+    TooLong,
+    /// No reply within 3 s.
+    NoReply,
+}
+
+impl From<sdio::Error> for AtError {
+    fn from(e: sdio::Error) -> Self {
+        Self::Sdio(e)
+    }
+}
+
+/// Sends AT command `command` (without a line ending) and waits up to 3 s
+/// for the reply, which it copies into `reply` (cut at its first NUL) and
+/// returns. Packets on other channels that arrive meanwhile go to
+/// `on_other`. `buf` is as for [`poll`].
+///
+/// # Errors
+///
+/// See [`AtError`].
+pub fn at<'r>(
+    card: &mut Sdio,
+    command: &str,
+    buf: &mut [u8],
+    reply: &'r mut [u8],
+    mut on_other: impl FnMut(Packet<'_>),
+) -> Result<&'r [u8], AtError> {
+    // The text, CR LF and a NUL, as Linux sends it.
+    let mut payload = [0u8; 128];
+    let len = command.len() + 3;
+    if len > payload.len() {
+        return Err(AtError::TooLong);
+    }
+    payload[..command.len()].copy_from_slice(command.as_bytes());
+    payload[command.len()..command.len() + 2].copy_from_slice(b"\r\n");
+    send(card, CHANNEL_AT, &payload[..len])?;
+
+    let start = timer::now_us();
+    let mut got = None;
+    while timer::now_us() - start < 3_000_000 {
+        poll(card, buf, |packet| {
+            if packet.channel == CHANNEL_AT_REPLY && got.is_none() {
+                let text = packet.payload.split(|&b| b == 0).next().unwrap_or_default();
+                let n = text.len().min(reply.len());
+                reply[..n].copy_from_slice(&text[..n]);
+                got = Some(n);
+            } else {
+                on_other(packet);
+            }
+        })?;
+        if let Some(n) = got {
+            return Ok(&reply[..n]);
+        }
+        timer::delay_us(2_000);
+    }
+    Err(AtError::NoReply)
+}

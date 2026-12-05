@@ -1,0 +1,295 @@
+//! Bluetooth on the UWE5622: HCI over the chip's packet FIFO, as
+//! docs/uwe5622-protocol.md section 8 describes.
+//!
+//! The controller lives in the same firmware as Wi-Fi, so it is up once
+//! [`uwe5622::boot`] returns. HCI packets go out on channel 3 as H4 (a
+//! packet-type byte, then the packet, then padding) and come back on
+//! channel 17 as an H4 byte stream. Before standard HCI, the controller
+//! needs three vendor commands: [`Bluetooth::vendor_init`].
+
+use crate::bt_ini;
+use crate::sdio::{self, Sdio};
+use crate::{timer, uwe5622};
+
+/// The transmit channel for HCI.
+const CHANNEL_TX: u8 = 3;
+/// The receive channel for HCI.
+const CHANNEL_RX: u8 = 17;
+
+/// H4 packet types.
+pub mod h4 {
+    /// An HCI command (host to controller).
+    pub const COMMAND: u8 = 0x01;
+    /// ACL data.
+    pub const ACL: u8 = 0x02;
+    /// SCO data.
+    pub const SCO: u8 = 0x03;
+    /// An HCI event (controller to host).
+    pub const EVENT: u8 = 0x04;
+}
+
+/// HCI event codes the init code looks for.
+mod event {
+    pub const COMMAND_COMPLETE: u8 = 0x0E;
+    pub const COMMAND_STATUS: u8 = 0x0F;
+}
+
+/// The vendor commands of the init, in the order they are sent.
+const VENDOR_PSKEY: u16 = 0xFCA0;
+const VENDOR_RF: u16 = 0xFCA2;
+const VENDOR_ENABLE: u16 = 0xFCA1;
+
+/// How long a command may take to complete.
+const COMMAND_TIMEOUT_US: u64 = 5_000_000;
+/// The largest H4 packet kept while it arrives: an ACL header and 1021
+/// bytes of data, as Linux's tty path allows.
+const MAX_H4: usize = 1026;
+
+/// Why a Bluetooth operation failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// An SDIO transfer failed.
+    Sdio(sdio::Error),
+    /// A packet is too long for the FIFO.
+    TooLong,
+    /// A command got no Command Complete or Command Status in time.
+    Timeout(u16),
+    /// A command completed with a non-zero status.
+    Status(u16, u8),
+    /// A vendor-init `.ini` file is not as expected.
+    Ini(bt_ini::Error),
+}
+
+impl From<sdio::Error> for Error {
+    fn from(e: sdio::Error) -> Self {
+        Self::Sdio(e)
+    }
+}
+
+impl From<bt_ini::Error> for Error {
+    fn from(e: bt_ini::Error) -> Self {
+        Self::Ini(e)
+    }
+}
+
+/// Cuts H4 packets out of the receive byte stream. A packet may arrive in
+/// pieces, and one FIFO packet may hold several.
+struct H4Stream {
+    buf: [u8; MAX_H4],
+    len: usize,
+    /// Bytes dropped because they could not start a packet.
+    dropped: usize,
+}
+
+impl H4Stream {
+    const fn new() -> Self {
+        Self {
+            buf: [0; MAX_H4],
+            len: 0,
+            dropped: 0,
+        }
+    }
+
+    /// Appends `data` and hands each complete packet, type byte first, to
+    /// `on_packet`.
+    fn feed(&mut self, mut data: &[u8], on_packet: &mut impl FnMut(&[u8])) {
+        while !data.is_empty() {
+            let take = data.len().min(self.buf.len() - self.len);
+            self.buf[self.len..self.len + take].copy_from_slice(&data[..take]);
+            self.len += take;
+            data = &data[take..];
+            self.drain(on_packet);
+            if take == 0 {
+                // A packet larger than the buffer: give up on it.
+                self.dropped += self.len;
+                self.len = 0;
+            }
+        }
+    }
+
+    fn drain(&mut self, on_packet: &mut impl FnMut(&[u8])) {
+        let mut at = 0;
+        while at < self.len {
+            let rest = &self.buf[at..self.len];
+            let size = match rest[0] {
+                h4::EVENT if rest.len() >= 3 => Some(3 + usize::from(rest[2])),
+                h4::ACL if rest.len() >= 5 => {
+                    Some(5 + usize::from(u16::from_le_bytes([rest[3], rest[4]])))
+                }
+                h4::SCO if rest.len() >= 4 => Some(4 + usize::from(rest[3])),
+                h4::EVENT | h4::ACL | h4::SCO => None,
+                _ => {
+                    self.dropped += 1;
+                    at += 1;
+                    continue;
+                }
+            };
+            match size {
+                Some(size) if size <= rest.len() => {
+                    on_packet(&rest[..size]);
+                    at += size;
+                }
+                // The rest of this packet is still to come.
+                _ => break,
+            }
+        }
+        self.buf.copy_within(at..self.len, 0);
+        self.len -= at;
+    }
+}
+
+/// The Bluetooth controller of a booted UWE5622.
+pub struct Bluetooth {
+    card: Sdio,
+    rx: H4Stream,
+    fifo: [u8; 6 * uwe5622::BLOCK_SIZE as usize],
+}
+
+impl Bluetooth {
+    /// Takes the card [`uwe5622::boot`] returned.
+    #[must_use]
+    pub fn new(card: Sdio) -> Self {
+        Self {
+            card,
+            rx: H4Stream::new(),
+            fifo: [0; 6 * uwe5622::BLOCK_SIZE as usize],
+        }
+    }
+
+    /// The card, for AT commands and other channels.
+    pub fn card(&mut self) -> &mut Sdio {
+        &mut self.card
+    }
+
+    /// Receive bytes dropped so far because they could not start an H4
+    /// packet.
+    #[must_use]
+    pub fn dropped(&self) -> usize {
+        self.rx.dropped
+    }
+
+    /// Sends an H4 packet of type `kind` (see [`h4`]): `packet` is the HCI
+    /// packet without the type byte.
+    ///
+    /// # Errors
+    ///
+    /// If the transfer fails, or [`Error::TooLong`].
+    pub fn send(&mut self, kind: u8, packet: &[u8]) -> Result<(), Error> {
+        let mut payload = [0u8; uwe5622::MAX_PAYLOAD];
+        let n = 1 + packet.len();
+        // Commands and ACL get 1 to 4 zero bytes, as Linux sends them.
+        let len = match kind {
+            h4::COMMAND | h4::ACL => n + 4 - n % 4,
+            _ => n,
+        };
+        if len > payload.len() {
+            return Err(Error::TooLong);
+        }
+        payload[0] = kind;
+        payload[1..n].copy_from_slice(packet);
+        uwe5622::send(&mut self.card, CHANNEL_TX, &payload[..len])?;
+        Ok(())
+    }
+
+    /// Hands each HCI packet the controller has sent (type byte first) to
+    /// `on_packet`. Packets on other channels are dropped.
+    ///
+    /// # Errors
+    ///
+    /// If a transfer fails.
+    pub fn poll(&mut self, mut on_packet: impl FnMut(&[u8])) -> Result<(), Error> {
+        let Self { card, rx, fifo } = self;
+        uwe5622::poll(card, fifo, |packet| {
+            if packet.channel == CHANNEL_RX {
+                rx.feed(packet.payload, &mut on_packet);
+            }
+        })?;
+        Ok(())
+    }
+
+    /// Sends command `opcode` with `params` and waits up to 5 s for its
+    /// Command Complete or Command Status, which it copies into `reply`
+    /// (whole H4 packet) and returns. Other packets meanwhile go to
+    /// `on_other`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Timeout`] if no reply came, [`Error::Status`] if it has a
+    /// non-zero status, or a transfer failure.
+    pub fn command<'r>(
+        &mut self,
+        opcode: u16,
+        params: &[u8],
+        reply: &'r mut [u8; 258],
+        mut on_other: impl FnMut(&[u8]),
+    ) -> Result<&'r [u8], Error> {
+        let mut packet = [0u8; 3 + 255];
+        let [lo, hi] = opcode.to_le_bytes();
+        let len = u8::try_from(params.len()).map_err(|_| Error::TooLong)?;
+        packet[..3].copy_from_slice(&[lo, hi, len]);
+        packet[3..3 + params.len()].copy_from_slice(params);
+        self.send(h4::COMMAND, &packet[..3 + params.len()])?;
+
+        let start = timer::now_us();
+        let mut got = None;
+        while timer::now_us() - start < COMMAND_TIMEOUT_US {
+            self.poll(|p| {
+                let status = match p {
+                    // 04 0E len ncmd opcode(2) status ...
+                    [h4::EVENT, event::COMMAND_COMPLETE, _, _, a, b, rest @ ..]
+                        if u16::from_le_bytes([*a, *b]) == opcode =>
+                    {
+                        Some(rest.first().copied().unwrap_or(0))
+                    }
+                    // 04 0F len status ncmd opcode(2)
+                    [h4::EVENT, event::COMMAND_STATUS, _, status, _, a, b, ..]
+                        if u16::from_le_bytes([*a, *b]) == opcode =>
+                    {
+                        Some(*status)
+                    }
+                    _ => None,
+                };
+                match status {
+                    Some(status) if got.is_none() => {
+                        reply[..p.len()].copy_from_slice(p);
+                        got = Some((p.len(), status));
+                    }
+                    _ => on_other(p),
+                }
+            })?;
+            if let Some((len, status)) = got {
+                if status != 0 {
+                    return Err(Error::Status(opcode, status));
+                }
+                return Ok(&reply[..len]);
+            }
+            timer::delay_us(1_000);
+        }
+        Err(Error::Timeout(opcode))
+    }
+
+    /// Configures and enables the controller: PSKEY from
+    /// `bt_configure_pskey.ini`'s text with address `bd_addr` (least
+    /// significant byte first), RF from `bt_configure_rf.ini`'s, then
+    /// enable for BR/EDR and LE. Standard HCI works afterwards.
+    ///
+    /// # Errors
+    ///
+    /// If a file does not parse, or a command fails.
+    pub fn vendor_init(
+        &mut self,
+        pskey_ini: &str,
+        rf_ini: &str,
+        bd_addr: [u8; 6],
+        mut on_other: impl FnMut(&[u8]),
+    ) -> Result<(), Error> {
+        let pskey = bt_ini::pskey(pskey_ini, bd_addr)?;
+        let rf = bt_ini::rf(rf_ini)?;
+        let mut reply = [0u8; 258];
+        self.command(VENDOR_PSKEY, &pskey, &mut reply, &mut on_other)?;
+        self.command(VENDOR_RF, &rf, &mut reply, &mut on_other)?;
+        // Mode 0 (dual: BR/EDR and LE), then 1 = enable.
+        self.command(VENDOR_ENABLE, &[0, 0, 1], &mut reply, &mut on_other)?;
+        Ok(())
+    }
+}
