@@ -19,6 +19,7 @@ mod mmio;
 pub mod rt;
 pub mod rtc;
 pub mod sdio;
+pub mod sha256;
 pub mod timer;
 pub mod uart;
 pub mod uwe5622;

@@ -13,12 +13,12 @@ Bare-metal Rust drivers for the Allwinner H618 (4 x Cortex-A53) on the Orange Pi
 | DRAM (set up by U-Boot's SPL)         | Runs on the Orange Pi Zero 2W                  |
 | MMU, interrupts (GIC), embassy        | Not started                                    |
 | SD/MMC host (SD card and SDIO)        | SDIO with CMD52 and CMD53 runs; no SD card yet |
-| Wi-Fi and Bluetooth (UWE5622)         | Not started                                    |
+| Wi-Fi and Bluetooth (UWE5622)         | Firmware boots and answers AT commands         |
 | USB device (MUSB)                     | Not started                                    |
 
 Programs start at EL3 in AArch64 on core 0 with the MMU and caches off, in SRAM A1 (up to about 160 KiB) or in DRAM. For a DRAM program, `sunxi-run` first runs mainline U-Boot's SPL over FEL to set DRAM up, then returns to FEL to load the program. Build the SPL once with `pwsh -File scripts/build-spl.ps1` (needs Podman or Docker); list DRAM programs in `firmware/build.rs`.
 
-[docs/boot.md](docs/boot.md) explains the boot from power-on to a program, where U-Boot fits, and how the sibling boards differ, with a glossary. [docs/updating.md](docs/updating.md) lists the ways to load new firmware, from FEL today to over-the-air updates.
+[docs/boot.md](docs/boot.md) explains the boot from power-on to a program, where U-Boot fits, and how the sibling boards differ, with a glossary. [docs/updating.md](docs/updating.md) lists the ways to load new firmware, from FEL today to over-the-air updates. [docs/uwe5622-protocol.md](docs/uwe5622-protocol.md) describes how the host talks to the Wi-Fi and Bluetooth chip, written from Unisoc's GPL driver without its code.
 
 ## Hardware notes
 
