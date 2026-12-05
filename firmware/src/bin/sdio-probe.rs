@@ -1,8 +1,9 @@
 //! First contact with the Wi-Fi and Bluetooth module (a Unisoc UWE5622) on
 //! SDIO: powers it up, identifies it on MMC1 at 400 kHz, reads its CCCR and
 //! the vendor and device ID from its CIS, then moves to the 4-bit bus at
-//! 12 MHz and reads them again. Prints to the memory console, so it needs no
-//! serial cable.
+//! 12 MHz and checks the data lines: it reads the CIS with CMD53, in byte and
+//! in block mode, and compares it with what CMD52 reads. Prints to the memory
+//! console, so it needs no serial cable.
 
 #![no_std]
 #![no_main]
@@ -14,7 +15,7 @@ use sunxi_hal::{
     memlog::MemLog,
     mmc::Mmc,
     rtc,
-    sdio::{self, Sdio},
+    sdio::{self, Addressing, Sdio},
     timer, watchdog,
 };
 
@@ -90,7 +91,49 @@ fn probe(log: &mut MemLog) -> Result<(), sdio::Error> {
     let hz = card.mmc().set_clock(MmcSource::Osc24M, 12_000_000)?;
     writeln!(log, "4-bit bus, card clock {hz} Hz").ok();
     report(log, &mut card)?;
+    data_test(log, &mut card)?;
+    card.enable_function(1)?;
+    writeln!(log, "function 1 enabled").ok();
     writeln!(log, "SDIO OK").ok();
+    Ok(())
+}
+
+/// Reads the common CIS over the data lines and compares it with CMD52.
+fn data_test(log: &mut MemLog, card: &mut Sdio) -> Result<(), sdio::Error> {
+    const LEN: usize = 64;
+    let mut ptr = 0;
+    for i in 0..3 {
+        ptr |= u32::from(card.read_byte(0, sdio::CCCR_CIS_POINTER + i)?) << (8 * i);
+    }
+    let mut expected = [0u8; LEN];
+    for (addr, byte) in (ptr..).zip(expected.iter_mut()) {
+        *byte = card.read_byte(0, addr)?;
+    }
+
+    let mut bytes = [0u8; LEN];
+    card.read(0, ptr, Addressing::Incrementing, &mut bytes)?;
+    let byte_mode = if bytes == expected { "match" } else { "DIFFER" };
+
+    card.set_block_size(0, 16)?;
+    let mut blocks = [0u8; LEN];
+    card.read(0, ptr, Addressing::Incrementing, &mut blocks)?;
+    card.set_block_size(0, 0)?;
+    let block_mode = if blocks == expected {
+        "match"
+    } else {
+        "DIFFER"
+    };
+
+    writeln!(
+        log,
+        "CMD53 read of {LEN} CIS bytes: byte mode {byte_mode}, 4 blocks of 16 {block_mode}"
+    )
+    .ok();
+    if bytes != expected || blocks != expected {
+        writeln!(log, "CMD52: {expected:02x?}").ok();
+        writeln!(log, "bytes: {bytes:02x?}").ok();
+        writeln!(log, "blocks: {blocks:02x?}").ok();
+    }
     Ok(())
 }
 

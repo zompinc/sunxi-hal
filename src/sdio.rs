@@ -1,6 +1,6 @@
 //! SDIO card bring-up over an [`Mmc`] host: identify the card, select it,
-//! and read and write its registers one byte at a time (CMD52), as the SDIO
-//! Simplified Specification describes.
+//! read and write its registers one byte at a time (CMD52) and in bulk
+//! (CMD53), as the SDIO Simplified Specification describes.
 
 use crate::mmc::{self, Mmc, Response, Width};
 use crate::timer;
@@ -13,6 +13,8 @@ const CMD3: u8 = 3;
 const CMD7: u8 = 7;
 /// `IO_RW_DIRECT`: one register byte (R5).
 const CMD52: u8 = 52;
+/// `IO_RW_EXTENDED`: bytes or blocks over the data lines (R5).
+const CMD53: u8 = 53;
 
 /// R4: the card has finished powering up.
 const OCR_READY: u32 = 1 << 31;
@@ -32,6 +34,13 @@ pub const CCCR_BUS_INTERFACE: u32 = 0x07;
 pub const CCCR_CAPABILITY: u32 = 0x08;
 /// The common CIS pointer, 3 bytes, little-endian.
 pub const CCCR_CIS_POINTER: u32 = 0x09;
+/// I/O enable: bit `n` enables function `n`.
+const CCCR_IO_ENABLE: u32 = 0x02;
+/// I/O ready: bit `n` is set once function `n` is ready.
+const CCCR_IO_READY: u32 = 0x03;
+/// Function 0's block size, 2 bytes, little-endian. Function `n`'s is at the
+/// same offset in its FBR, `0x100 * n` up.
+const CCCR_BLOCK_SIZE: u32 = 0x10;
 
 const CISTPL_MANFID: u8 = 0x20;
 const CISTPL_END: u8 = 0xFF;
@@ -47,6 +56,8 @@ pub enum Error {
     NotReady,
     /// The CIS has no manufacturer tuple, or runs past where it should.
     BadCis,
+    /// A transfer is too long for one CMD53, or not whole words.
+    BadLength,
 }
 
 impl From<mmc::Error> for Error {
@@ -77,6 +88,17 @@ impl Identity {
 pub struct Sdio {
     mmc: Mmc,
     identity: Identity,
+    /// Each function's block size, as last set.
+    block_size: [u16; 8],
+}
+
+/// How CMD53 moves through the card's address space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Addressing {
+    /// The address advances with each byte: a memory or register range.
+    Incrementing,
+    /// Every byte goes to the same address: a FIFO.
+    Fixed,
 }
 
 impl Sdio {
@@ -105,6 +127,7 @@ impl Sdio {
         Ok(Self {
             mmc,
             identity: Identity { ocr, rca },
+            block_size: [0; 8],
         })
     }
 
@@ -140,9 +163,7 @@ impl Sdio {
             arg |= (1 << 31) | (1 << 27) | u32::from(value);
         }
         let r5 = self.mmc.command(CMD52, arg, Response::Short)?[0];
-        if r5 & R5_ERRORS != 0 {
-            return Err(Error::Card(r5.to_le_bytes()[1]));
-        }
+        check_r5(r5)?;
         Ok(r5.to_le_bytes()[0])
     }
 
@@ -194,4 +215,119 @@ impl Sdio {
     pub fn mmc(&mut self) -> &mut Mmc {
         &mut self.mmc
     }
+
+    /// Enables function `function` and waits up to a second until it is
+    /// ready.
+    ///
+    /// # Errors
+    ///
+    /// If a register access fails, or [`Error::NotReady`].
+    pub fn enable_function(&mut self, function: u8) -> Result<(), Error> {
+        let bit = 1 << function;
+        let enabled = self.read_byte(0, CCCR_IO_ENABLE)?;
+        self.write_byte(0, CCCR_IO_ENABLE, enabled | bit)?;
+        let start = timer::now_us();
+        while self.read_byte(0, CCCR_IO_READY)? & bit == 0 {
+            if timer::now_us() - start > 1_000_000 {
+                return Err(Error::NotReady);
+            }
+            timer::delay_us(1000);
+        }
+        Ok(())
+    }
+
+    /// Sets the block size of function `function`, for block-mode CMD53.
+    ///
+    /// # Errors
+    ///
+    /// If a register access fails.
+    pub fn set_block_size(&mut self, function: u8, size: u16) -> Result<(), Error> {
+        let reg = 0x100 * u32::from(function) + CCCR_BLOCK_SIZE;
+        let [lo, hi] = size.to_le_bytes();
+        self.write_byte(0, reg, lo)?;
+        self.write_byte(0, reg + 1, hi)?;
+        self.block_size[usize::from(function & 0b111)] = size;
+        Ok(())
+    }
+
+    /// Reads `buf.len()` bytes from `addr` of function `function` with one
+    /// CMD53: in block mode if the function has a block size and the length
+    /// is a whole number of blocks, else in byte mode (up to 512 bytes).
+    ///
+    /// # Errors
+    ///
+    /// If the transfer fails, the card flags an error, or the length does
+    /// not fit one CMD53 or is not whole words.
+    pub fn read(
+        &mut self,
+        function: u8,
+        addr: u32,
+        addressing: Addressing,
+        buf: &mut [u8],
+    ) -> Result<(), Error> {
+        let (arg, block) = self.extended(false, function, addr, addressing, buf.len())?;
+        let r5 = self.mmc.read(CMD53, arg, block, buf)?[0];
+        check_r5(r5)
+    }
+
+    /// Writes `buf` to `addr` of function `function` with one CMD53, in the
+    /// mode [`read`](Self::read) would pick.
+    ///
+    /// # Errors
+    ///
+    /// As [`read`](Self::read).
+    pub fn write(
+        &mut self,
+        function: u8,
+        addr: u32,
+        addressing: Addressing,
+        buf: &[u8],
+    ) -> Result<(), Error> {
+        let (arg, block) = self.extended(true, function, addr, addressing, buf.len())?;
+        let r5 = self.mmc.write(CMD53, arg, block, buf)?[0];
+        check_r5(r5)
+    }
+
+    /// The CMD53 argument for a transfer, and the block size the host uses.
+    fn extended(
+        &self,
+        write: bool,
+        function: u8,
+        addr: u32,
+        addressing: Addressing,
+        len: usize,
+    ) -> Result<(u32, u32), Error> {
+        let len = u32::try_from(len).map_err(|_| Error::BadLength)?;
+        if len == 0 || !len.is_multiple_of(4) {
+            return Err(Error::BadLength);
+        }
+        let mut arg = (u32::from(function & 0b111) << 28) | ((addr & 0x1_FFFF) << 9);
+        if write {
+            arg |= 1 << 31;
+        }
+        if addressing == Addressing::Incrementing {
+            arg |= 1 << 26;
+        }
+        let block = u32::from(self.block_size[usize::from(function & 0b111)]);
+        if block != 0 && len.is_multiple_of(block) {
+            let count = len / block;
+            if count > 511 {
+                return Err(Error::BadLength);
+            }
+            // Block mode: the count is in blocks.
+            Ok((arg | (1 << 27) | count, block))
+        } else if len <= 512 {
+            // Byte mode: the count is in bytes, 512 written as 0.
+            Ok((arg | (len & 0x1FF), len))
+        } else {
+            Err(Error::BadLength)
+        }
+    }
+}
+
+fn check_r5(r5: u32) -> Result<(), Error> {
+    if r5 & R5_ERRORS != 0 {
+        return Err(Error::Card(r5.to_le_bytes()[1]));
+    }
+    Ok(())
 }
