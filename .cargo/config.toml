@@ -13,3 +13,7 @@ target = "aarch64-unknown-none-softfloat"
 # `cargo install --path .` there).
 runner = "sunxi-run"
 
+[env]
+# U-Boot's SPL, which sunxi-run runs to set up DRAM before a program that
+# lives there (scripts/build-spl.ps1 builds it).
+SUNXI_SPL = { value = "artifacts/sunxi-spl.bin", relative = true }

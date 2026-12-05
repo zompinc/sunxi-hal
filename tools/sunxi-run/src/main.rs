@@ -37,7 +37,10 @@ const FEL_WAIT: Duration = Duration::from_secs(5);
 const POWER_CYCLE_WAIT: Duration = Duration::from_secs(20);
 /// The part of SRAM A1 a program may occupy while FEL is running: above the
 /// boot ROM's buffer at 0x21000 and below its buffers from 0x52a00.
-const LOAD_RANGE: std::ops::Range<u64> = 0x22000..0x52A00;
+const SRAM_RANGE: std::ops::Range<u64> = 0x22000..0x52A00;
+/// DRAM, which a program may occupy once U-Boot's SPL has set it up; the
+/// smallest Zero 2W has 1 GiB.
+const DRAM_RANGE: std::ops::Range<u64> = 0x4000_0000..0x8000_0000;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -109,10 +112,12 @@ fn load_elf(path: &str) -> Result<Program> {
         .map(|(a, b)| a + b.len() as u64)
         .max()
         .unwrap_or(base);
-    if !LOAD_RANGE.contains(&base) || end > LOAD_RANGE.end {
+    let fits = |range: &std::ops::Range<u64>| range.contains(&base) && end <= range.end;
+    if !fits(&SRAM_RANGE) && !fits(&DRAM_RANGE) {
         return Err(format!(
-            "{path}: occupies {base:#x}..{end:#x}, outside SRAM A1's free {:#x}..{:#x}",
-            LOAD_RANGE.start, LOAD_RANGE.end
+            "{path}: occupies {base:#x}..{end:#x}, outside SRAM A1's free {:#x}..{:#x} \
+             and DRAM {:#x}..{:#x}",
+            SRAM_RANGE.start, SRAM_RANGE.end, DRAM_RANGE.start, DRAM_RANGE.end
         ));
     }
     let too_big = |_| format!("{path}: image too large");
@@ -212,6 +217,20 @@ fn load(program: &Program) -> Result<()> {
             "the SoC is {soc:#06x}, not an H616/H618 ({:#06x})",
             fel::SOC_H616
         ));
+    }
+    if DRAM_RANGE.contains(&u64::from(program.base)) {
+        let path = env::var("SUNXI_SPL").map_err(|_| {
+            "the program runs from DRAM: set SUNXI_SPL to U-Boot's SPL \
+             (scripts/build-spl.ps1 builds artifacts/sunxi-spl.bin)"
+                .to_owned()
+        })?;
+        let spl = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+        let start = Instant::now();
+        fel.run_spl(&spl)?;
+        eprintln!(
+            "sunxi-run: DRAM set up by {path} in {:.2} s",
+            start.elapsed().as_secs_f64()
+        );
     }
     let start = Instant::now();
     fel.write(program.base, &program.image)?;

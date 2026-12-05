@@ -26,6 +26,18 @@ pub const SOC_H616: u16 = 0x1823;
 /// Where the boot ROM lets small helper code run: the first 4 KiB of the
 /// buffer FEL itself uses, as sunxi-tools does.
 const SCRATCH: u32 = 0x21000;
+
+/// Where the boot ROM runs an SPL from: the start of SRAM A1.
+const SPL_ADDR: u32 = 0x20000;
+/// FEL's own 4 KiB at [`SCRATCH`] sits inside an SPL, so that part of the SPL
+/// is written to this spare buffer instead, and swapped in only while the
+/// SPL runs (sunxi-tools' H616 `swap_buffers`).
+const SWAP_BUF: u32 = 0x52A00;
+const SWAP_SIZE: u32 = 0x1000;
+/// Where the code that calls the SPL goes, just above [`SWAP_BUF`].
+const THUNK_ADDR: u32 = 0x53A00;
+/// An SPL must end below [`SWAP_BUF`].
+const SPL_MAX: usize = (SWAP_BUF - SPL_ADDR) as usize;
 /// The register that holds the reset vector (RVBAR) for core 0, and its
 /// address on the second H616 die variant.
 const RVBAR: u32 = 0x0901_0040;
@@ -225,6 +237,94 @@ impl Fel {
         Ok(u32::from_le_bytes(result.try_into().expect("4 bytes")))
     }
 
+    /// Runs a U-Boot SPL (an `eGON.BT0` image) the way the boot ROM would,
+    /// and waits for it to return to FEL. U-Boot's SPL sets up DRAM, so
+    /// programs can then be written there.
+    pub fn run_spl(&mut self, spl: &[u8]) -> Result<()> {
+        let len = check_egon(spl)?;
+        let spl = &spl[..len];
+        // The boot ROM's MMU must be off, as sunxi-tools requires for the
+        // H616; with it on, the SPL would run with the ROM's mappings.
+        let sctlr = self.run_word(&[
+            0xEE11_0F10, // mrc p15, 0, r0, c1, c0, 0   @ SCTLR
+            0xE58F_0000, // str r0, [pc]                @ into the word below
+            0xE12F_FF1E, // bx  lr
+        ])?;
+        if sctlr & 1 != 0 {
+            return Err(format!(
+                "the boot ROM's MMU is on (SCTLR {sctlr:#x}); not supported"
+            ));
+        }
+
+        // Everything but FEL's own 4 KiB goes to its place; that part waits
+        // in the swap buffer.
+        let swap_start = (SCRATCH - SPL_ADDR) as usize;
+        let swap_end = (swap_start + SWAP_SIZE as usize).min(len);
+        self.write(SPL_ADDR, &spl[..swap_start.min(len)])?;
+        if len > swap_start {
+            self.write(SWAP_BUF, &spl[swap_start..swap_end])?;
+        }
+        if len > swap_end {
+            self.write(SCRATCH + SWAP_SIZE, &spl[swap_end..])?;
+        }
+
+        // Swap the SPL's 4 KiB in, call the SPL, swap FEL's back. The SPL
+        // returns by warm-resetting into AArch32 with only sp and lr
+        // restored, so after the call the code reloads everything it needs.
+        // Assembled from scratch; checked with llvm-objdump.
+        let thunk = arm_words(&[
+            0xE92D_4FF0, // push {r4-r11, lr}
+            0xEB00_0004, // bl   swap
+            0xE59F_0034, // ldr  r0, spl_addr
+            0xE12F_FF30, // blx  r0
+            0xEB00_0001, // bl   swap
+            0xE8BD_4FF0, // pop  {r4-r11, lr}
+            0xE12F_FF1E, // bx   lr
+            // swap: exchange SWAP_SIZE bytes at SCRATCH and SWAP_BUF
+            0xE59F_0024, // ldr  r0, buf1
+            0xE59F_1024, // ldr  r1, buf2
+            0xE59F_2024, // ldr  r2, size
+            0xE590_3000, // 1: ldr r3, [r0]
+            0xE591_C000, //    ldr r12, [r1]
+            0xE480_C004, //    str r12, [r0], #4
+            0xE481_3004, //    str r3, [r1], #4
+            0xE252_2004, //    subs r2, r2, #4
+            0x1AFF_FFF9, //    bne 1b
+            0xE12F_FF1E, // bx   lr
+            SPL_ADDR,
+            SCRATCH,
+            SWAP_BUF,
+            SWAP_SIZE,
+        ]);
+        self.write(THUNK_ADDR, &thunk)?;
+        self.exec(THUNK_ADDR)?;
+        // sunxi-tools waits here too, for reasons it does not know either.
+        std::thread::sleep(Duration::from_millis(250));
+
+        // On success the SPL overwrites its header's magic.
+        let magic = self.read(SPL_ADDR + 4, 8)?;
+        if magic != b"eGON.FEL" {
+            return Err(format!(
+                "the SPL did not return to FEL (found {:?} at {:#x})",
+                String::from_utf8_lossy(&magic),
+                SPL_ADDR + 4
+            ));
+        }
+        Ok(())
+    }
+
+    /// Runs 32-bit code that stores one word in the word after it, and
+    /// returns that word.
+    fn run_word(&mut self, code: &[u32]) -> Result<u32> {
+        let mut words = code.to_vec();
+        words.push(0);
+        self.write(SCRATCH, &arm_words(&words))?;
+        self.exec(SCRATCH)?;
+        let at = SCRATCH + 4 * u32::try_from(code.len()).expect("a few words");
+        let result = self.read(at, 4)?;
+        Ok(u32::from_le_bytes(result.try_into().expect("4 bytes")))
+    }
+
     /// Points core 0's reset vector at `entry` and requests a warm reset into
     /// `AArch64`, which starts the program there at EL3. FEL is gone after
     /// this.
@@ -261,6 +361,34 @@ impl Fel {
         }
         Ok(())
     }
+}
+
+/// Checks an `eGON.BT0` header, as the boot ROM does before running an SPL,
+/// and returns the length it gives.
+fn check_egon(spl: &[u8]) -> Result<usize> {
+    let word = |at: usize| u32::from_le_bytes(spl[at..at + 4].try_into().expect("4 bytes"));
+    if spl.len() < 32 || &spl[4..12] != b"eGON.BT0" {
+        return Err("the SPL has no eGON.BT0 header".into());
+    }
+    let len = word(0x10) as usize;
+    if len > spl.len() || !len.is_multiple_of(4) {
+        return Err(format!("the SPL's header gives a bad length, {len:#x}"));
+    }
+    if len > SPL_MAX {
+        return Err(format!(
+            "the SPL is {len:#x} bytes; at most {SPL_MAX:#x} fit"
+        ));
+    }
+    // The sum of all words, with the checksum word counted as the seed
+    // 0x5F0A6C39 instead, must equal the checksum.
+    let sum = (0..len)
+        .step_by(4)
+        .map(|at| if at == 0xC { 0x5F0A_6C39 } else { word(at) })
+        .fold(0u32, u32::wrapping_add);
+    if sum != word(0xC) {
+        return Err("the SPL's checksum is wrong".into());
+    }
+    Ok(len)
 }
 
 fn arm_words(words: &[u32]) -> Vec<u8> {
