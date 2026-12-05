@@ -10,12 +10,13 @@ Bare-metal Rust drivers for the Allwinner H618 (4 x Cortex-A53) on the Orange Pi
 | Pin mux, UART0 console, generic timer | Runs on the Orange Pi Zero 2W |
 | Watchdog reset                        | Runs on the Orange Pi Zero 2W |
 | FEL loader (`sunxi-run`)              | Runs on the Orange Pi Zero 2W |
-| DRAM, MMU, interrupts (GIC), embassy  | Not started                   |
+| DRAM (set up by U-Boot's SPL)         | Runs on the Orange Pi Zero 2W |
+| MMU, interrupts (GIC), embassy        | Not started                   |
 | SD/MMC host (SD card and SDIO)        | Not started                   |
 | Wi-Fi and Bluetooth (UWE5622)         | Not started                   |
 | USB device (MUSB)                     | Not started                   |
 
-Programs run in SRAM A1 for now (up to about 160 KiB), started at EL3 in AArch64 on core 0 with the MMU and caches off. DRAM comes next, through mainline U-Boot's SPL.
+Programs start at EL3 in AArch64 on core 0 with the MMU and caches off, in SRAM A1 (up to about 160 KiB) or in DRAM. For a DRAM program, `sunxi-run` first runs mainline U-Boot's SPL over FEL to set DRAM up, then returns to FEL to load the program. Build the SPL once with `pwsh -File scripts/build-spl.ps1` (needs Podman or Docker); list DRAM programs in `firmware/build.rs`.
 
 ## Hardware notes
 
