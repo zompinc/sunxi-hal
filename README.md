@@ -18,7 +18,7 @@ Bare-metal Rust drivers for the Allwinner H618 (4 x Cortex-A53) on the Orange Pi
 
 Programs start at EL3 in AArch64 on core 0 with the MMU and caches off, in SRAM A1 (up to about 160 KiB) or in DRAM. For a DRAM program, `sunxi-run` first runs mainline U-Boot's SPL over FEL to set DRAM up, then returns to FEL to load the program. Build the SPL once with `pwsh -File scripts/build-spl.ps1` (needs Podman or Docker); list DRAM programs in `firmware/build.rs`.
 
-[docs/boot.md](docs/boot.md) explains the boot from power-on to a program, where U-Boot fits, and how the sibling boards differ, with a glossary.
+[docs/boot.md](docs/boot.md) explains the boot from power-on to a program, where U-Boot fits, and how the sibling boards differ, with a glossary. [docs/updating.md](docs/updating.md) lists the ways to load new firmware, from FEL today to over-the-air updates.
 
 ## Hardware notes
 
