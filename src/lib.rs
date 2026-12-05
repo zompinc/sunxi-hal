@@ -12,6 +12,8 @@
 
 pub mod bt_ini;
 pub mod ccu;
+#[cfg(feature = "critical-section")]
+mod critical;
 pub mod gpio;
 pub mod memlog;
 pub mod mmc;

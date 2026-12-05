@@ -16,12 +16,17 @@ publish = false
 # which bt-hci based host stacks (bt-classic) take as their transport.
 embedded-io       = { version = "0.7", optional = true }
 embedded-io-async = { version = "0.7", optional = true }
+# The `critical-section` feature: this crate provides the implementation.
+critical-section  = { version = "1.2", optional = true, features = ["restore-state-u64"] }
 
 [features]
 default = ["rt"]
 # Boot code (`_start`), the linker script and the `entry!` macro.
 rt = []
 embedded-io = ["dep:embedded-io", "dep:embedded-io-async"]
+# A `critical-section` implementation that masks interrupts on the calling
+# core. Enough while one core runs the program; not a lock between cores.
+critical-section = ["dep:critical-section"]
 
 [lints]
 workspace = true

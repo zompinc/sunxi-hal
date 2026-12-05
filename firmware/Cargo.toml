@@ -11,7 +11,13 @@ repository = "https://github.com/zompinc/sunxi-hal"
 publish = false
 
 [dependencies]
-sunxi-hal = { path = ".." }
+sunxi-hal       = { path = "..", features = ["critical-section", "embedded-io"] }
+# bt-host: the Bluetooth Classic host stack, not on crates.io yet.
+bt-classic      = { git = "https://github.com/zompinc/bt-classic", rev = "1a5587a2b46e8179559e4efd85d821c4a7ee8160" }
+bt-hci          = { version = "0.11", default-features = false }
+bt-hci-serial   = "0.1"
+embassy-futures = "0.1"
+embassy-sync    = "0.8"
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so

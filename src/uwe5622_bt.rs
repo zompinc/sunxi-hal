@@ -321,7 +321,8 @@ impl Bluetooth {
 /// The controller as an H4 byte stream, for host stacks built on bt-hci
 /// (such as bt-classic): what is written is cut into H4 packets and sent
 /// on channel 3, and what channel 17 brings is read back byte for byte.
-/// Run the vendor init on the [`Bluetooth`] first.
+/// Run the vendor init on the [`Bluetooth`] first, then put the port in a
+/// `RefCell` and read and write it through [`H4End`]s.
 #[cfg(feature = "embedded-io")]
 pub struct H4Port {
     bt: Bluetooth,
@@ -400,36 +401,20 @@ impl embedded_io::Error for Error {
 }
 
 #[cfg(feature = "embedded-io")]
-impl embedded_io::ErrorType for H4Port {
-    type Error = Error;
-}
-
-#[cfg(feature = "embedded-io")]
-impl embedded_io_async::Read for H4Port {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        while self.rx_start == self.rx_end {
+impl H4Port {
+    /// Copies received bytes into `buf`; 0 if the chip has sent nothing.
+    fn read_now(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        if self.rx_start == self.rx_end {
             self.fill()?;
-            if self.rx_start == self.rx_end {
-                YieldNow(false).await;
-            }
         }
         let n = buf.len().min(self.rx_end - self.rx_start);
         buf[..n].copy_from_slice(&self.rx[self.rx_start..self.rx_start + n]);
         self.rx_start += n;
         Ok(n)
     }
-}
 
-#[cfg(feature = "embedded-io")]
-#[expect(
-    clippy::unused_async_trait_impl,
-    reason = "SDIO writes block; the trait is async for other transports"
-)]
-impl embedded_io_async::Write for H4Port {
-    async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+    /// Buffers `buf` and sends each H4 packet once it is complete.
+    fn write_now(&mut self, buf: &[u8]) -> Result<usize, Error> {
         let mut used = 0;
         while used < buf.len() {
             let want = self.tx_packet_len().unwrap_or(self.tx_len + 1).min(MAX_H4);
@@ -438,11 +423,14 @@ impl embedded_io_async::Write for H4Port {
             self.tx_len += take;
             used += take;
             if let Some(len) = self.tx_packet_len()
-                && self.tx_len >= len
+                && self.tx_len >= len.min(MAX_H4)
             {
                 let kind = self.tx[0];
                 let result = match kind {
-                    h4::COMMAND | h4::ACL | h4::SCO => self.bt.send(kind, &self.tx[1..len]),
+                    h4::COMMAND | h4::ACL | h4::SCO if len <= MAX_H4 => {
+                        self.bt.send(kind, &self.tx[1..len])
+                    }
+                    h4::COMMAND | h4::ACL | h4::SCO => Err(Error::TooLong),
                     // Not an H4 type: drop the byte rather than send junk.
                     _ => Ok(()),
                 };
@@ -451,6 +439,45 @@ impl embedded_io_async::Write for H4Port {
             }
         }
         Ok(used)
+    }
+}
+
+/// One end of a shared [`H4Port`]. bt-hci's `SerialTransport` wants a
+/// reader and a writer it can use at the same time; both ends borrow the
+/// port only inside a call, never across an `.await`, so they can share it.
+#[cfg(feature = "embedded-io")]
+#[derive(Clone, Copy)]
+pub struct H4End<'a>(pub &'a core::cell::RefCell<H4Port>);
+
+#[cfg(feature = "embedded-io")]
+impl embedded_io::ErrorType for H4End<'_> {
+    type Error = Error;
+}
+
+#[cfg(feature = "embedded-io")]
+impl embedded_io_async::Read for H4End<'_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let n = self.0.borrow_mut().read_now(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            YieldNow(false).await;
+        }
+    }
+}
+
+#[cfg(feature = "embedded-io")]
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "SDIO writes block; the trait is async for other transports"
+)]
+impl embedded_io_async::Write for H4End<'_> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+        self.0.borrow_mut().write_now(buf)
     }
 
     async fn flush(&mut self) -> Result<(), Error> {
