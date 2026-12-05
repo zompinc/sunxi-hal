@@ -3,7 +3,7 @@
 //! `AArch64`, then shows the console with timestamps.
 //!
 //! ```text
-//! sunxi-run <elf> [--port PORT] [--until TEXT[|TEXT...]] [--timeout SECONDS]
+//! sunxi-run <elf> [--port PORT] [--core N] [--until TEXT[|TEXT...]] [--timeout SECONDS]
 //! sunxi-run --version
 //! ```
 //!
@@ -17,6 +17,10 @@
 //! serial port present. Without `--until` the console runs until Ctrl-C; with
 //! it, the runner exits 0 on the first line containing one of the texts and 1
 //! if `--timeout` (default 30 s) passes first.
+//!
+//! With `--core 1` (to 3) the program runs on that core instead, and the boot
+//! ROM's FEL code goes on running on core 0, so the next program loads
+//! without a reset.
 
 mod fel;
 
@@ -49,6 +53,7 @@ struct Args {
     port: Option<String>,
     until: Vec<String>,
     timeout: Duration,
+    core: u32,
 }
 
 fn parse_args() -> Result<Args> {
@@ -57,6 +62,7 @@ fn parse_args() -> Result<Args> {
     let mut port = None;
     let mut until = Vec::new();
     let mut timeout = Duration::from_secs(30);
+    let mut core = 0;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -65,6 +71,14 @@ fn parse_args() -> Result<Args> {
                 std::process::exit(0);
             }
             "--port" => port = Some(value("--port")?),
+            "--core" => {
+                let s = value("--core")?;
+                core = s
+                    .parse()
+                    .ok()
+                    .filter(|c| (0..=3).contains(c))
+                    .ok_or(format!("bad --core {s}: 0 to 3"))?;
+            }
             "--until" => until = value("--until")?.split('|').map(String::from).collect(),
             "--timeout" => {
                 let s = value("--timeout")?;
@@ -81,6 +95,7 @@ fn parse_args() -> Result<Args> {
         port,
         until,
         timeout,
+        core,
     })
 }
 
@@ -209,7 +224,7 @@ fn shell(command: &str) -> Command {
     }
 }
 
-fn load(program: &Program) -> Result<()> {
+fn load(program: &Program, core: u32) -> Result<()> {
     let mut fel = fel::Fel::open()?;
     let soc = fel.soc_id()?;
     if soc != fel::SOC_H616 {
@@ -217,6 +232,11 @@ fn load(program: &Program) -> Result<()> {
             "the SoC is {soc:#06x}, not an H616/H618 ({:#06x})",
             fel::SOC_H616
         ));
+    }
+    // A program from an earlier run may still be running on another core,
+    // alongside FEL.
+    for other in 1..=3 {
+        fel.stop_core(other)?;
     }
     if DRAM_RANGE.contains(&u64::from(program.base)) {
         let path = env::var("SUNXI_SPL").map_err(|_| {
@@ -245,7 +265,16 @@ fn load(program: &Program) -> Result<()> {
         start.elapsed().as_secs_f64(),
         program.entry
     );
-    fel.start_aarch64(program.entry)
+    if core == 0 {
+        fel.start_aarch64(program.entry)
+    } else {
+        fel.start_core(core, program.entry)?;
+        // FEL should still answer, on core 0.
+        fel.soc_id()
+            .map_err(|e| format!("FEL stopped answering after starting core {core}: {e}"))?;
+        eprintln!("sunxi-run: started on core {core}; FEL still answers on core 0");
+        Ok(())
+    }
 }
 
 /// Prints console lines; returns whether a line matched `until`.
@@ -286,7 +315,7 @@ fn run() -> Result<bool> {
     reach_fel(&mut *port)?;
     port.clear(serialport::ClearBuffer::Input)
         .map_err(|e| e.to_string())?;
-    if let Err(e) = load(&program) {
+    if let Err(e) = load(&program, args.core) {
         // What reached the console says how far the load got: U-Boot's SPL
         // reports each step there.
         eprintln!("sunxi-run: console output since the load began:");

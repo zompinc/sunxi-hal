@@ -2,9 +2,10 @@
 //!
 //! `sunxi-run` writes the program into SRAM A1 over FEL, points the reset
 //! vector (RVBAR) at `_start` and asks for a warm reset into `AArch64`, so
-//! `_start` runs on core 0 at EL3 with the MMU and caches off. It sets the
-//! stack, zeroes `.bss` and calls the function named in `entry!`. Any other
-//! core that arrives here waits forever.
+//! `_start` runs on core 0 at EL3 with the MMU and caches off. With
+//! `--core N`, `sunxi-run` powers that core up at `_start` instead, while FEL
+//! goes on running on core 0. Either way one core arrives: it sets the stack,
+//! zeroes `.bss` and calls the function named in `entry!`.
 
 // `global_asm!` takes no attributes of its own, so the module opts in.
 #![allow(unsafe_code)]
@@ -17,10 +18,6 @@ core::arch::global_asm!(
 .section .text._start, "ax"
 .global _start
 _start:
-    mrs     x0, mpidr_el1
-    and     x0, x0, #3
-    cbnz    x0, 3f
-
     adrp    x0, __stack_top
     add     x0, x0, :lo12:__stack_top
     mov     sp, x0
@@ -35,9 +32,6 @@ _start:
     b       1b
 
 2:  bl      __sunxi_hal_main
-
-3:  wfe
-    b       3b
 "#
 );
 

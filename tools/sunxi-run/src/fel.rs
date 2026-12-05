@@ -47,6 +47,21 @@ const RVBAR_ALT: u32 = 0x0810_0040;
 /// The SoC version register: a nonzero low byte means the second die variant.
 const VER_REG: u32 = 0x0300_0024;
 
+// CPU power and reset registers for cluster 0, from TF-A's
+// sunxi_cpucfg_ncat.h. Die variant 0 uses the CPUCFG and R_CPUCFG blocks;
+// variant 2 moves the per-core controls and reset vectors around.
+const CPUCFG_RST_CTRL: u32 = 0x0901_0000;
+const CPUCFG_CLS_CTRL0: u32 = 0x0901_0010;
+const CPUCFG_RVBAR_LO: u32 = 0x0901_0040;
+const C0_CPU_CTRL: u32 = 0x0901_0060;
+const CPUCFG_DBG_REG0: u32 = 0x0901_00C0;
+const CPUSUBSYS_CPU_CTRL: u32 = 0x0810_0020;
+const CPUSUBSYS_RVBAR_LO: u32 = 0x0810_0040;
+const R_CPUCFG_POWERON_RST: u32 = 0x0700_0440;
+const R_CPUCFG_POWEROFF_GATING: u32 = 0x0700_0444;
+const R_CPUCFG_POWER_CLAMP: u32 = 0x0700_0450;
+const R_CPUCFG_CPU_UNK: u32 = 0x0700_0470;
+
 const USB_TIMEOUT: Duration = Duration::from_secs(10);
 
 const AW_USB_READ: u16 = 0x11;
@@ -220,6 +235,99 @@ impl Fel {
     pub fn exec(&mut self, addr: u32) -> Result<()> {
         self.fel_request(FEL_EXEC, addr, 0)?;
         self.fel_status()
+    }
+
+    /// Writes a 32-bit register with a word store.
+    pub fn writel(&mut self, addr: u32, value: u32) -> Result<()> {
+        let code = arm_words(&[
+            0xE59F_0008, // ldr r0, [pc, #8]    @ the address, below
+            0xE59F_1008, // ldr r1, [pc, #8]    @ the value, below
+            0xE580_1000, // str r1, [r0]
+            0xE12F_FF1E, // bx  lr
+            addr,
+            value,
+        ]);
+        self.write(SCRATCH, &code)?;
+        self.exec(SCRATCH)
+    }
+
+    /// Sets the bits in `set` and clears those in `clear`.
+    fn modify(&mut self, addr: u32, clear: u32, set: u32) -> Result<()> {
+        let value = self.readl(addr)?;
+        self.writel(addr, (value & !clear) | set)
+    }
+
+    /// Which of the H616's two die variants this is, as the low byte of the
+    /// version register gives it: 0 or 2.
+    fn die_variant(&mut self) -> Result<u32> {
+        match self.readl(VER_REG)? & 0xFF {
+            v @ (0 | 2) => Ok(v),
+            v => Err(format!("unknown H616 die variant {v}")),
+        }
+    }
+
+    /// Powers `core` (1 to 3) up in `AArch64` at EL3, starting at `entry`,
+    /// while FEL goes on running on core 0. The sequence is TF-A's
+    /// `sunxi_cpu_on` (`plat/allwinner/common/sunxi_cpu_ops.c`), whose two
+    /// branches are the two die variants.
+    pub fn start_core(&mut self, core: u32, entry: u32) -> Result<()> {
+        assert!((1..=3).contains(&core), "core 0 runs FEL");
+        let bit = 1 << core;
+        if self.die_variant()? == 0 {
+            self.writel(CPUCFG_RVBAR_LO + 8 * core, entry)?;
+            self.writel(CPUCFG_RVBAR_LO + 8 * core + 4, 0)?;
+            self.modify(CPUCFG_RST_CTRL, bit, 0)?; // core reset
+            self.modify(R_CPUCFG_POWERON_RST, bit, 0)?; // power-on reset
+            self.modify(CPUCFG_CLS_CTRL0, 0, 1 << (24 + core))?; // AArch64
+            self.power_on(core)?;
+            self.modify(R_CPUCFG_POWEROFF_GATING, bit, 0)?; // release the clamps
+            self.modify(R_CPUCFG_POWERON_RST, 0, bit)?;
+            self.modify(CPUCFG_RST_CTRL, 0, bit)?;
+            self.modify(CPUCFG_DBG_REG0, 0, bit)
+        } else {
+            self.writel(CPUSUBSYS_RVBAR_LO + 8 * core, entry)?;
+            self.writel(CPUSUBSYS_RVBAR_LO + 8 * core + 4, 0)?;
+            let ctrl = C0_CPU_CTRL + 4 * core;
+            let unk = R_CPUCFG_CPU_UNK + 4 * core;
+            self.modify(ctrl, 1, 0)?; // core reset
+            self.modify(unk, 1, 0)?; // power-on reset, TF-A thinks
+            self.modify(CPUSUBSYS_CPU_CTRL + 4 * core, 0, 1)?; // AArch64
+            self.power_on(core)?;
+            self.modify(unk, 0b10, 0)?; // release the clamps, TF-A thinks
+            self.modify(unk, 0, 1)?;
+            self.modify(ctrl, 0, 1)?;
+            self.modify(ctrl, 0, 1 << 8) // debug power-up
+        }
+    }
+
+    /// Powers `core` (1 to 3) off, as TF-A's `sunxi_cpu_off` does; harmless
+    /// if it is off already.
+    pub fn stop_core(&mut self, core: u32) -> Result<()> {
+        assert!((1..=3).contains(&core), "core 0 runs FEL");
+        let bit = 1 << core;
+        if self.die_variant()? == 0 {
+            self.modify(CPUCFG_DBG_REG0, bit, 0)?;
+            self.modify(R_CPUCFG_POWEROFF_GATING, 0, bit)?;
+            self.modify(R_CPUCFG_POWERON_RST, bit, 0)?;
+        } else {
+            let unk = R_CPUCFG_CPU_UNK + 4 * core;
+            self.modify(C0_CPU_CTRL + 4 * core, 1 << 8, 0)?;
+            self.modify(unk, 0, 0b10)?;
+            self.modify(unk, 1, 0)?;
+        }
+        self.writel(R_CPUCFG_POWER_CLAMP + 4 * core, 0xFF)
+    }
+
+    /// Ramps a core's power switch on in steps, as Allwinner's code does.
+    fn power_on(&mut self, core: u32) -> Result<()> {
+        let clamp = R_CPUCFG_POWER_CLAMP + 4 * core;
+        if self.readl(clamp)? == 0 {
+            return Ok(());
+        }
+        for step in [0xFE, 0xF8, 0xE0, 0x80, 0x00] {
+            self.writel(clamp, step)?;
+        }
+        Ok(())
     }
 
     /// Reads a 32-bit register with a word load, which the boot ROM's own
