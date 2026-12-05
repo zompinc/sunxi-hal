@@ -2,8 +2,9 @@
 //! SDIO: powers it up, identifies it on MMC1 at 400 kHz, reads its CCCR and
 //! the vendor and device ID from its CIS, then moves to the 4-bit bus at
 //! 12 MHz and checks the data lines: it reads the CIS with CMD53, in byte and
-//! in block mode, and compares it with what CMD52 reads. Prints to the memory
-//! console, so it needs no serial cable.
+//! in block mode, and compares it with what CMD52 reads. Last, it enables
+//! function 1 and reads the chip ID through the chip's memory window. Prints
+//! to the memory console, so it needs no serial cable.
 
 #![no_std]
 #![no_main]
@@ -93,9 +94,34 @@ fn probe(log: &mut MemLog) -> Result<(), sdio::Error> {
     report(log, &mut card)?;
     data_test(log, &mut card)?;
     card.enable_function(1)?;
-    writeln!(log, "function 1 enabled").ok();
+    card.set_block_size(1, 840)?;
+    writeln!(log, "function 1 enabled, block size 840").ok();
+    for addressing in [Addressing::Fixed, Addressing::Incrementing] {
+        match chip_read(&mut card, CHIP_ID, addressing) {
+            Ok(id) => writeln!(log, "chip ID at {CHIP_ID:#x} ({addressing:?}): {id:#010x}").ok(),
+            Err(e) => writeln!(log, "chip ID read ({addressing:?}) failed: {e:?}").ok(),
+        };
+    }
     writeln!(log, "SDIO OK").ok();
     Ok(())
+}
+
+/// The chip ID register; a UWE5622 reads `0x2355B00x`.
+const CHIP_ID: u32 = 0x4083_C208;
+/// Function 0 registers that hold the chip address of the direct window,
+/// least significant byte first.
+const WINDOW_ADDR: u32 = 0x15C;
+/// The function 1 address through which CMD53 reaches that chip address.
+const WINDOW_PORT: u32 = 0x0F;
+
+/// Reads a 32-bit word of chip memory through the direct window.
+fn chip_read(card: &mut Sdio, addr: u32, addressing: Addressing) -> Result<u32, sdio::Error> {
+    for (i, byte) in (0u32..).zip(addr.to_le_bytes()) {
+        card.write_byte(0, WINDOW_ADDR + i, byte)?;
+    }
+    let mut word = [0u8; 4];
+    card.read(1, WINDOW_PORT, addressing, &mut word)?;
+    Ok(u32::from_le_bytes(word))
 }
 
 /// Reads the common CIS over the data lines and compares it with CMD52.
