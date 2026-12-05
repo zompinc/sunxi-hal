@@ -336,6 +336,9 @@ pub struct H4Port {
 /// Bytes of received H4 data kept until the host reads them: more than one
 /// FIFO read can bring.
 #[cfg(feature = "embedded-io")]
+const POLL_GAP_US: u64 = 1000;
+
+#[cfg(feature = "embedded-io")]
 const RX_QUEUE: usize = 8 * uwe5622::BLOCK_SIZE as usize;
 
 #[cfg(feature = "embedded-io")]
@@ -465,6 +468,9 @@ impl embedded_io_async::Read for H4End<'_> {
             if n > 0 {
                 return Ok(n);
             }
+            // Back-to-back polls of the interrupt register can lose
+            // packets (see docs/uwe5622-protocol.md section 9).
+            crate::timer::delay_us(POLL_GAP_US);
             YieldNow(false).await;
         }
     }

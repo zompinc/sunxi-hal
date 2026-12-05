@@ -24,6 +24,7 @@ use bt_classic::rfcomm::Dlc;
 use bt_classic::rfcomm_service_record;
 use bt_classic::sdp::{Attribute, DataElement, ServiceRecord, attribute, uuid};
 use bt_classic::security::{MemoryKeyStore, Notice, SecurityConfig};
+use bt_classic::trace::{Direction, Sink, Traced};
 use bt_classic::transport::SplitAcl;
 use bt_hci::controller::ExternalController;
 use bt_hci_serial::SerialTransport;
@@ -103,8 +104,10 @@ fn run(log: &mut MemLog) {
     writeln!(log, "vendor init done").ok();
 
     let port = RefCell::new(H4Port::new(bt));
-    let transport: SerialTransport<NoopRawMutex, _, _> =
-        SerialTransport::new(H4End(&port), H4End(&port));
+    let transport: SerialTransport<NoopRawMutex, _, _> = SerialTransport::new(
+        Traced::<_, _, 32>::new(H4End(&port), Direction::ControllerToHost, &HciLog),
+        Traced::<_, _, 32>::new(H4End(&port), Direction::HostToController, &HciLog),
+    );
     // A BR/EDR ACL packet is up to 1021 bytes plus headers.
     let split: SplitAcl<_, 1028> = SplitAcl::new(transport);
     let hci: ExternalController<_, 4> = ExternalController::new(split);
@@ -142,6 +145,20 @@ fn run(log: &mut MemLog) {
     };
     let Either::First(error) = embassy_futures::block_on(select(host, feeder));
     writeln!(log, "BT HOST FAILED: {error:?}").ok();
+}
+
+/// Logs each HCI packet's first bytes: `>` to the controller, `<` from it.
+struct HciLog;
+
+impl Sink for HciLog {
+    fn packet(&self, direction: Direction, packet: &[u8], original_len: usize) {
+        let arrow = match direction {
+            Direction::HostToController => '>',
+            Direction::ControllerToHost => '<',
+        };
+        let shown = &packet[..packet.len().min(24)];
+        writeln!(MemLog::steal(), "{arrow} {original_len:4} {shown:02x?}").ok();
+    }
 }
 
 /// Logs progress and echoes RFCOMM data.

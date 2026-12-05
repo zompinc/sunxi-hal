@@ -667,6 +667,8 @@ Tested on an Orange Pi Zero 2W with Armbian's `wcnmodem.bin` (947,120 bytes) and
 
 1. **BD address and chip ID.** The 16-byte chip ID Linux hashes is the first 16 bytes of the SID block at 0x03006200 (Linux's `sunxi-sid0` nvmem). On this board Armbian's `/sys/class/addr_mgt/addr_bt` is `BC:75:18:50:4F:DC`, the address the rule in section 8.10 gives from those bytes.
 1. **The board's .ini files.** Armbian (community build 26.11.0-trunk.120, kernel 6.18.60) has `/lib/firmware/bt_configure_pskey.ini` (5284 bytes) and `bt_configure_rf.ini` (3050 bytes), byte-identical to the root files of armbian/firmware.
+1. **Polling rate.** Polling CCCR 0x05 back to back, with no pause between empty polls, lost a Command Complete in about three of four bring-ups under bt-classic (`firmware/src/bin/bt-host.rs`): the command went out and no event came back. With 1 ms between empty polls, 5 of 5 bring-ups completed. Why it is lost is not known; the 5 ms pause in `bt-probe` never showed it.
+1. **Secure Connections Host Support.** Write Secure Connections Host Support (0x0C7A) takes about 1.75 s to complete; every other bring-up command completes within 60 ms.
 
 ## 10. Open questions
 
