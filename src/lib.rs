@@ -10,6 +10,7 @@
 
 #![no_std]
 
+pub mod bt_ini;
 pub mod ccu;
 pub mod gpio;
 pub mod memlog;
@@ -23,4 +24,5 @@ pub mod sha256;
 pub mod timer;
 pub mod uart;
 pub mod uwe5622;
+pub mod uwe5622_bt;
 pub mod watchdog;
