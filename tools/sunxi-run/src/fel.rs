@@ -50,11 +50,11 @@ pub struct Fel {
     inp: nusb::Endpoint<Bulk, In>,
 }
 
-/// Whether a FEL device is on the bus.
+/// Whether a FEL device is on the bus and answering. Being listed is not
+/// enough: Windows keeps listing the device after the boot ROM has handed
+/// the core to a program, and every transfer to it then fails.
 pub fn present() -> bool {
-    nusb::list_devices()
-        .wait()
-        .is_ok_and(|mut devices| devices.any(|d| d.vendor_id() == VID && d.product_id() == PID))
+    Fel::open().and_then(|mut fel| fel.soc_id()).is_ok()
 }
 
 impl Fel {
