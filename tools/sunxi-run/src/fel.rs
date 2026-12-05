@@ -251,9 +251,15 @@ impl Fel {
             rmr_mode,
         ]);
         self.write(SCRATCH, &code)?;
-        // The core resets before the boot ROM can send the FEL status, so
-        // don't ask for it; the console shows whether the program started.
-        self.fel_request(FEL_EXEC, SCRATCH, 0)
+        // The boot ROM runs the code only once the FEL status is read, as
+        // sunxi-tools' aw_rmr_request does; without the read the core never
+        // resets. The status may not arrive before the reset, so a failed
+        // read is not an error: the console shows whether the program started.
+        self.fel_request(FEL_EXEC, SCRATCH, 0)?;
+        if let Err(e) = self.fel_status() {
+            eprintln!("sunxi-run: no FEL status after the start request ({e}); expected");
+        }
+        Ok(())
     }
 }
 
