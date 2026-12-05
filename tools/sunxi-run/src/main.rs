@@ -3,7 +3,7 @@
 //! `AArch64`, then shows the console with timestamps.
 //!
 //! ```text
-//! sunxi-run <elf> [--port PORT] [--core N] [--until TEXT[|TEXT...]] [--timeout SECONDS]
+//! sunxi-run <elf> [--port PORT] [--core N] [--data ADDR=FILE]... [--until TEXT[|TEXT...]] [--timeout SECONDS]
 //! sunxi-run --version
 //! ```
 //!
@@ -24,6 +24,12 @@
 //! unless `--core` says otherwise, and the runner reads its console over FEL:
 //! no serial cable needed. To load the next program, the runner resets the
 //! board through FEL, as starting a core a second time hangs FEL.
+//!
+//! `--data ADDR=FILE` writes a file the program needs (firmware for a
+//! peripheral, say) to memory before the program starts: its length as a
+//! little-endian 32-bit word at `ADDR`, then its bytes from `ADDR + 4`.
+//! Addresses in DRAM have U-Boot's SPL set DRAM up first, as a program there
+//! does.
 
 mod fel;
 
@@ -53,6 +59,7 @@ type Result<T> = std::result::Result<T, String>;
 
 struct Args {
     elf: String,
+    data: Vec<(u32, String)>,
     port: Option<String>,
     until: Vec<String>,
     timeout: Duration,
@@ -66,6 +73,7 @@ fn parse_args() -> Result<Args> {
     let mut until = Vec::new();
     let mut timeout = Duration::from_secs(30);
     let mut core = None;
+    let mut data = Vec::new();
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -74,6 +82,16 @@ fn parse_args() -> Result<Args> {
                 std::process::exit(0);
             }
             "--port" => port = Some(value("--port")?),
+            "--data" => {
+                let s = value("--data")?;
+                let (addr, path) = s
+                    .split_once('=')
+                    .ok_or(format!("--data {s}: expected ADDR=FILE"))?;
+                let addr = addr.trim_start_matches("0x").replace('_', "");
+                let addr = u32::from_str_radix(&addr, 16)
+                    .map_err(|_| format!("--data {s}: the address is not hex"))?;
+                data.push((addr, path.to_owned()));
+            }
             "--core" => {
                 let s = value("--core")?;
                 core = Some(
@@ -95,6 +113,7 @@ fn parse_args() -> Result<Args> {
         }
     }
     Ok(Args {
+        data,
         elf: elf.ok_or("usage: sunxi-run <elf> [--port PORT] [--until TEXT] [--timeout S]")?,
         port,
         until,
@@ -242,7 +261,16 @@ fn shell(command: &str) -> Command {
     }
 }
 
-fn load(fel: &mut fel::Fel, program: &Program, core: u32) -> Result<()> {
+/// A file for `--data`: its length, then its bytes.
+fn data_image(path: &str) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let len = u32::try_from(bytes.len()).map_err(|_| format!("{path}: too large"))?;
+    let mut image = len.to_le_bytes().to_vec();
+    image.extend(bytes);
+    Ok(image)
+}
+
+fn load(fel: &mut fel::Fel, program: &Program, data: &[(u32, Vec<u8>)], core: u32) -> Result<()> {
     let soc = fel
         .soc_id()
         .map_err(|e| format!("reading the SoC id: {e}"))?;
@@ -252,7 +280,8 @@ fn load(fel: &mut fel::Fel, program: &Program, core: u32) -> Result<()> {
             fel::SOC_H616
         ));
     }
-    if DRAM_RANGE.contains(&u64::from(program.base)) {
+    let in_dram = |addr: u32| DRAM_RANGE.contains(&u64::from(addr));
+    if in_dram(program.base) || data.iter().any(|(addr, _)| in_dram(*addr)) {
         let path = env::var("SUNXI_SPL").map_err(|_| {
             "the program runs from DRAM: set SUNXI_SPL to U-Boot's SPL \
              (scripts/build-spl.ps1 builds artifacts/sunxi-spl.bin)"
@@ -263,6 +292,16 @@ fn load(fel: &mut fel::Fel, program: &Program, core: u32) -> Result<()> {
         fel.run_spl(&spl)?;
         eprintln!(
             "sunxi-run: DRAM set up by {path} in {:.2} s",
+            start.elapsed().as_secs_f64()
+        );
+    }
+    for (addr, image) in data {
+        let start = Instant::now();
+        fel.write(*addr, image)
+            .map_err(|e| format!("writing data at {addr:#x}: {e}"))?;
+        eprintln!(
+            "sunxi-run: wrote {} bytes of data at {addr:#x} in {:.2} s",
+            image.len() - 4,
             start.elapsed().as_secs_f64()
         );
     }
@@ -372,6 +411,11 @@ fn console(source: &mut Console, until: &[String], timeout: Duration) -> Result<
 fn run() -> Result<bool> {
     let args = parse_args()?;
     let program = load_elf(&args.elf)?;
+    let data = args
+        .data
+        .iter()
+        .map(|(addr, path)| Ok((*addr, data_image(path)?)))
+        .collect::<Result<Vec<_>>>()?;
     let core = match (args.core, program.log) {
         (Some(0), Some(_)) => {
             return Err("a program with a memory console needs --core 1 to 3, \
@@ -427,7 +471,7 @@ fn run() -> Result<bool> {
             break;
         }
     }
-    if let Err(e) = load(&mut fel, &program, core) {
+    if let Err(e) = load(&mut fel, &program, &data, core) {
         // What reached the console says how far the load got: U-Boot's SPL
         // reports each step there.
         if let Some(port) = port {

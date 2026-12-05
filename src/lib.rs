@@ -21,4 +21,5 @@ pub mod rtc;
 pub mod sdio;
 pub mod timer;
 pub mod uart;
+pub mod uwe5622;
 pub mod watchdog;
