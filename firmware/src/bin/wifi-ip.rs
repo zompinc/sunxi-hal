@@ -168,7 +168,7 @@ fn start(log: &mut MemLog) -> Result<Option<(Wifi, u8, [u8; 6])>, Error> {
     let m = info.mac;
     writeln!(
         log,
-        "WIFI AP READY: open network sunxi-hal on channel {CHANNEL},          {AP_IP} at {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        "WIFI AP READY: open network sunxi-hal on channel {CHANNEL}, {AP_IP} at {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         m[0], m[1], m[2], m[3], m[4], m[5]
     )
     .ok();
