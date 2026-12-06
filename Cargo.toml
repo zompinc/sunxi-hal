@@ -18,6 +18,12 @@ embedded-io       = { version = "0.7", optional = true }
 embedded-io-async = { version = "0.7", optional = true }
 # The `critical-section` feature: this crate provides the implementation.
 critical-section  = { version = "1.2", optional = true, features = ["restore-state-u64"] }
+# WPA2-PSK (the wpa2 module): HMAC-SHA1 for the PSK, keys and MICs, AES key
+# wrap for the group key in EAPOL message 3.
+sha1              = { version = "0.11", default-features = false }
+hmac              = { version = "0.13", default-features = false }
+aes               = { version = "0.9", default-features = false }
+aes-kw            = { version = "0.3", default-features = false }
 
 [features]
 default = ["rt"]

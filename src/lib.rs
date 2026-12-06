@@ -30,3 +30,4 @@ pub mod uwe5622_bt;
 pub mod uwe5622_wifi;
 pub mod watchdog;
 pub mod wifi_ini;
+pub mod wpa2;
