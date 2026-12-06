@@ -146,7 +146,7 @@ pub struct GroupKey {
 }
 
 /// What [`Handshake::receive`] and [`Handshake::resend`] want done.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     /// Nothing: the frame was not for this handshake, or was a repeat.
     Nothing,
