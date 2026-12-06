@@ -318,6 +318,7 @@ pub struct Wifi {
     last_stamp: u32,
     last_status: i8,
     last_drain: u64,
+    data_channel: bool,
 }
 
 impl Wifi {
@@ -334,6 +335,7 @@ impl Wifi {
             last_stamp: 0,
             last_status: 0,
             last_drain: 0,
+            data_channel: false,
             link: Link {
                 credits: [0; 4],
                 addba: None,
@@ -676,7 +678,8 @@ impl Wifi {
     }
 
     /// Hands each received data frame to `on_frame` and every other Wi-Fi
-    /// message (events, mostly) to `on_message`. A data message with
+    /// message (events, mostly) to `on_message`, and packets on other
+    /// channels (such as a firmware assert's text) to `on_other`. A data message with
     /// several frames packed in it, or none that parse, also goes to
     /// `on_message`, so a program can log it.
     ///
@@ -687,6 +690,7 @@ impl Wifi {
         &mut self,
         mut on_frame: impl FnMut(RxFrame<'_>),
         mut on_message: impl FnMut(Message<'_>),
+        on_other: impl FnMut(uwe5622::Packet<'_>),
     ) -> Result<(), Error> {
         self.poll(
             |m| {
@@ -703,7 +707,7 @@ impl Wifi {
                     on_message(m);
                 }
             },
-            |_| {},
+            on_other,
         )
     }
 
@@ -729,16 +733,24 @@ impl Wifi {
             .map(|&(mac, _)| mac)
     }
 
+    /// Sends frames other than the special ones on the data channel instead
+    /// of as `TX_DATA` commands. Off by default: on the board the firmware
+    /// asserted (an MPU fault) after a burst of some 20 data-channel frames.
+    pub fn set_data_channel(&mut self, on: bool) {
+        self.data_channel = on;
+    }
+
     /// TX credits left in each color.
     #[must_use]
     pub fn credits(&self) -> [u32; 4] {
         self.link.credits
     }
 
-    /// Sends Ethernet `frame` on interface `ctx`: as a `TX_DATA` command if
-    /// it is ARP, EAPOL or DHCP (as Linux does), else on the data channel,
-    /// spending a credit. The destination's LUT index comes from the
-    /// station table, or [`GROUP_LUT`] for a group address.
+    /// Sends Ethernet `frame` on interface `ctx` as a `TX_DATA` command,
+    /// waiting for its reply. With [`Wifi::set_data_channel`] on, frames
+    /// other than ARP, EAPOL and DHCP go on the data channel instead,
+    /// spending a credit, as Linux sends them. The destination's LUT index
+    /// comes from the station table, or [`GROUP_LUT`] for a group address.
     ///
     /// Returns false, sending nothing, if the destination is not a joined
     /// station or no credit is left.
@@ -764,7 +776,7 @@ impl Wifi {
         };
         // Group frames go at TID 1 (background), as Linux sends them.
         let tid = u8::from(group);
-        if special(frame) {
+        if !self.data_channel || special(frame) {
             let mut payload = [0u8; 16 + MAX_FRAME];
             payload[..5].copy_from_slice(b"01234");
             descriptor(&mut payload[5..16], 0, ctx, frame.len(), tid, lut, 0);
@@ -783,7 +795,7 @@ impl Wifi {
             return Ok(false);
         };
         self.link.credits[color] -= 1;
-        let mut message = [0u8; 3 + TX_DESCRIPTOR + MAX_FRAME];
+        let mut message = [0u8; (3 + TX_DESCRIPTOR + MAX_FRAME).next_multiple_of(4)];
         #[expect(clippy::cast_possible_truncation, reason = "a color is 0 - 3")]
         descriptor(
             &mut message[3..14],
@@ -795,11 +807,11 @@ impl Wifi {
             color as u8,
         );
         message[14..14 + frame.len()].copy_from_slice(frame);
-        uwe5622::send(
-            &mut self.card,
-            CHANNEL_DATA_TX,
-            &message[..14 + frame.len()],
-        )?;
+        // Up to 3 bytes of slack after the frame, as Linux leaves
+        // (docs/uwe5622-protocol.md section 11.8.1); pkt_len has the real
+        // length.
+        let len = (14 + frame.len()).next_multiple_of(4);
+        uwe5622::send(&mut self.card, CHANNEL_DATA_TX, &message[..len])?;
         Ok(true)
     }
 
