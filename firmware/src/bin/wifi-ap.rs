@@ -172,7 +172,8 @@ fn serve(wifi: &mut Wifi, log: &mut MemLog) -> Result<(), Error> {
 fn report(log: &mut MemLog, m: Message<'_>) {
     let p = m.payload();
     match (m.kind, m.id) {
-        (kind::EVENT, event::NEW_STATION) if p.len() >= 9 => {
+        // A station that left has no IE length or IEs.
+        (kind::EVENT, event::NEW_STATION) if p.len() >= 7 => {
             let action = if p[0] == 1 { "joined" } else { "left" };
             writeln!(
                 log,
@@ -192,6 +193,8 @@ fn report(log: &mut MemLog, m: Message<'_>) {
         (kind::EVENT, event::SDIO_FLOWCON) if p.len() >= 4 => {
             writeln!(log, "credits +{} +{} +{} +{}", p[0], p[1], p[2], p[3]).ok();
         }
+        // Wi-Fi Display statistics, every second.
+        (kind::EVENT, 0xF9) => {}
         (kind::EVENT, id) => {
             writeln!(
                 log,
