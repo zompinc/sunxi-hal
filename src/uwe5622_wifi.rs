@@ -89,6 +89,16 @@ pub mod event {
     pub const HANG_RECOVERY: u8 = 0xF6;
 }
 
+/// `KEY` sub-commands (docs/uwe5622-protocol.md section 11.7.1).
+mod key_op {
+    pub const SET_DEFAULT: u8 = 2;
+    pub const ADD: u8 = 3;
+    pub const DELETE: u8 = 4;
+}
+
+/// The `KEY` cipher value for CCMP, which Linux sends in AP mode too.
+const CIPHER_CCMP: u8 = 4;
+
 /// Interface modes for [`Wifi::open`].
 pub mod mode {
     /// Station.
@@ -331,6 +341,36 @@ fn frames(bytes: &[u8]) -> impl Iterator<Item = RxFrame<'_>> + '_ {
     })
 }
 
+/// Messages that arrived while the driver waited for the reply to a command
+/// of its own (`TX_DATA`, `KEY`, ...), kept for the next
+/// [`Wifi::receive`] so no frame or event is lost meanwhile.
+struct Backlog {
+    bytes: [[u8; BACKLOG_BYTES]; BACKLOG],
+    lens: [usize; BACKLOG],
+    channels: [u8; BACKLOG],
+    count: usize,
+    /// Messages that did not fit.
+    lost: u32,
+}
+
+/// How many messages the backlog keeps, and how long each may be.
+const BACKLOG: usize = 8;
+const BACKLOG_BYTES: usize = 2048;
+
+impl Backlog {
+    fn push(&mut self, m: &Message<'_>) {
+        if self.count == BACKLOG || m.bytes.len() > BACKLOG_BYTES {
+            self.lost += 1;
+            return;
+        }
+        let i = self.count;
+        self.bytes[i][..m.bytes.len()].copy_from_slice(m.bytes);
+        self.lens[i] = m.bytes.len();
+        self.channels[i] = m.channel;
+        self.count += 1;
+    }
+}
+
 /// The Wi-Fi side of a booted UWE5622.
 pub struct Wifi {
     card: Sdio,
@@ -343,6 +383,7 @@ pub struct Wifi {
     last_drain: u64,
     data_channel: bool,
     dialog_token: u8,
+    backlog: Backlog,
 }
 
 impl Wifi {
@@ -361,6 +402,13 @@ impl Wifi {
             last_drain: 0,
             data_channel: true,
             dialog_token: 0,
+            backlog: Backlog {
+                bytes: [[0; BACKLOG_BYTES]; BACKLOG],
+                lens: [0; BACKLOG],
+                channels: [0; BACKLOG],
+                count: 0,
+                lost: 0,
+            },
             link: Link {
                 credits: [0; 4],
                 addba: None,
@@ -434,6 +482,20 @@ impl Wifi {
         reply: &'r mut [u8],
         mut on_other: impl FnMut(Message<'_>),
     ) -> Result<(u8, &'r [u8]), Error> {
+        self.exchange(ctx, id, payload, reply, Some(&mut on_other))
+    }
+
+    /// [`Wifi::command`], for the driver's own commands when `on_other` is
+    /// `None`: other messages then go to the backlog that
+    /// [`Wifi::receive`] hands over next.
+    fn exchange<'r>(
+        &mut self,
+        ctx: u8,
+        id: u8,
+        payload: &[u8],
+        reply: &'r mut [u8],
+        mut on_other: Option<&mut dyn FnMut(Message<'_>)>,
+    ) -> Result<(u8, &'r [u8]), Error> {
         let len = HEADER_LEN + payload.len();
         if len > MAX_COMMAND {
             return Err(Error::TooLong);
@@ -455,7 +517,13 @@ impl Wifi {
         let start = timer::now_us();
         let mut got: Option<(u8, i8, usize)> = None;
         while timer::now_us() - start < REPLY_TIMEOUT_US {
-            let Self { card, rx, link, .. } = &mut *self;
+            let Self {
+                card,
+                rx,
+                link,
+                backlog,
+                ..
+            } = &mut *self;
             uwe5622::poll(card, rx, |packet| {
                 let Some(m) = message(packet) else {
                     return;
@@ -470,8 +538,10 @@ impl Wifi {
                     let n = body.len().min(reply.len());
                     reply[..n].copy_from_slice(&body[..n]);
                     got = Some((m.ctx, i8::from_le_bytes([m.bytes[8]]), n));
-                } else {
+                } else if let Some(on_other) = on_other.as_mut() {
                     on_other(m);
+                } else {
+                    backlog.push(&m);
                 }
             })?;
             if let Some((ctx, status, n)) = got {
@@ -755,23 +825,41 @@ impl Wifi {
         mut on_message: impl FnMut(Message<'_>),
         on_other: impl FnMut(uwe5622::Packet<'_>),
     ) -> Result<(), Error> {
-        self.poll(
-            |m| {
-                if m.kind == kind::RX_DATA && m.channel == CHANNEL_DATA {
-                    let mut n = 0;
-                    frames(m.bytes).for_each(|f| {
-                        n += 1;
-                        on_frame(f);
-                    });
-                    if n != 1 {
-                        on_message(m);
-                    }
-                } else {
+        let mut dispatch = |m: Message<'_>| {
+            if m.kind == kind::RX_DATA && m.channel == CHANNEL_DATA {
+                let mut n = 0;
+                frames(m.bytes).for_each(|f| {
+                    n += 1;
+                    on_frame(f);
+                });
+                if n != 1 {
                     on_message(m);
                 }
-            },
-            on_other,
-        )
+            } else {
+                on_message(m);
+            }
+        };
+        // What arrived during the driver's own commands first; the link
+        // state already took it into account.
+        let b = &self.backlog;
+        for i in 0..b.count {
+            let packet = uwe5622::Packet {
+                channel: b.channels[i],
+                payload: &b.bytes[i][..b.lens[i]],
+            };
+            if let Some(m) = message(packet) {
+                dispatch(m);
+            }
+        }
+        self.backlog.count = 0;
+        self.poll(dispatch, on_other)
+    }
+
+    /// Messages lost because the backlog was full while the driver waited
+    /// for one of its own commands.
+    #[must_use]
+    pub fn backlog_lost(&self) -> u32 {
+        self.backlog.lost
     }
 
     /// The LUT index of the station with address `mac`, if it is joined.
@@ -846,12 +934,12 @@ impl Wifi {
             descriptor(&mut payload[5..16], 0, ctx, frame.len(), tid, lut, 0);
             payload[16..16 + frame.len()].copy_from_slice(frame);
             let mut reply = [0u8; 16];
-            self.command(
+            self.exchange(
                 ctx,
                 command::TX_DATA,
                 &payload[..16 + frame.len()],
                 &mut reply,
-                |_| {},
+                None,
             )?;
             return Ok(true);
         }
@@ -912,7 +1000,7 @@ impl Wifi {
         request[7] = self.dialog_token;
         request[8..10].copy_from_slice(&parameters.to_le_bytes());
         let mut reply = [0u8; 16];
-        self.command(ctx, command::ADDBA_REQ, &request, &mut reply, |_| {})?;
+        self.exchange(ctx, command::ADDBA_REQ, &request, &mut reply, None)?;
         Ok(())
     }
 
@@ -938,7 +1026,85 @@ impl Wifi {
         answer[2..8].copy_from_slice(&mac);
         answer[8] = u8::from(accept);
         let mut reply = [0u8; 16];
-        self.command(ctx, command::BA, &answer, &mut reply, |_| {})?;
+        self.exchange(ctx, command::BA, &answer, &mut reply, None)?;
+        Ok(())
+    }
+
+    /// `KEY` add: installs CCMP key `key` at `index` on interface `ctx`,
+    /// as the pairwise key of station `mac`, or as the group key when
+    /// `mac` is `None` (docs/uwe5622-protocol.md section 11.7.1). The
+    /// receive counter starts at 0.
+    ///
+    /// # Errors
+    ///
+    /// See [`Wifi::command`].
+    pub fn add_key(
+        &mut self,
+        ctx: u8,
+        index: u8,
+        mac: Option<[u8; 6]>,
+        key: &[u8; 16],
+    ) -> Result<(), Error> {
+        let mut payload = [0u8; 27 + 16];
+        payload[0] = key_op::ADD;
+        payload[1] = index;
+        payload[2] = u8::from(mac.is_some());
+        payload[3..9].copy_from_slice(&mac.unwrap_or([0; 6]));
+        payload[25] = CIPHER_CCMP;
+        payload[26] = 16;
+        payload[27..].copy_from_slice(key);
+        let mut reply = [0u8; 16];
+        self.exchange(ctx, command::KEY, &payload, &mut reply, None)?;
+        Ok(())
+    }
+
+    /// `KEY` set default: makes the key at `index` the one for group
+    /// frames.
+    ///
+    /// # Errors
+    ///
+    /// See [`Wifi::command`].
+    pub fn set_default_key(&mut self, ctx: u8, index: u8) -> Result<(), Error> {
+        let mut reply = [0u8; 16];
+        self.exchange(
+            ctx,
+            command::KEY,
+            &[key_op::SET_DEFAULT, index],
+            &mut reply,
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// `KEY` delete: removes the key at `index`, the pairwise key of
+    /// station `mac` or the group key when `mac` is `None`.
+    ///
+    /// # Errors
+    ///
+    /// See [`Wifi::command`].
+    pub fn delete_key(&mut self, ctx: u8, index: u8, mac: Option<[u8; 6]>) -> Result<(), Error> {
+        let mut payload = [0u8; 9];
+        payload[0] = key_op::DELETE;
+        payload[1] = index;
+        payload[2] = u8::from(mac.is_some());
+        payload[3..9].copy_from_slice(&mac.unwrap_or([0; 6]));
+        let mut reply = [0u8; 16];
+        self.exchange(ctx, command::KEY, &payload, &mut reply, None)?;
+        Ok(())
+    }
+
+    /// `DEL_STATION`: disconnects station `mac` with 802.11 reason code
+    /// `reason`; the firmware sends the Deauthentication frame.
+    ///
+    /// # Errors
+    ///
+    /// See [`Wifi::command`].
+    pub fn del_station(&mut self, ctx: u8, mac: [u8; 6], reason: u16) -> Result<(), Error> {
+        let mut payload = [0u8; 8];
+        payload[..6].copy_from_slice(&mac);
+        payload[6..].copy_from_slice(&reason.to_le_bytes());
+        let mut reply = [0u8; 16];
+        self.exchange(ctx, command::DEL_STATION, &payload, &mut reply, None)?;
         Ok(())
     }
 
@@ -1022,15 +1188,19 @@ fn special(frame: &[u8]) -> bool {
     }
 }
 
-/// Builds an open AP's beacon template for `START_AP`: SSID `ssid` (visible),
+/// Builds an AP's beacon template for `START_AP`: SSID `ssid` (visible),
 /// address `mac`, `channel` (2.4 GHz), beacon interval 100 TU, 802.11b and
-/// 802.11g rates. Returns the template's length in `out`.
+/// 802.11g rates. With an `rsn` element (such as
+/// [`wpa2::RSN_ELEMENT`](crate::wpa2::RSN_ELEMENT)) the network is
+/// protected: the Privacy bit is set and the element goes in the tail;
+/// without one it is open. Returns the template's length in `out`.
 ///
 /// # Panics
 ///
-/// If `ssid` is longer than 32 bytes or `out` is shorter than 128 bytes.
-pub fn beacon(out: &mut [u8], mac: [u8; 6], ssid: &[u8], channel: u8) -> usize {
-    assert!(ssid.len() <= 32 && out.len() >= 128);
+/// If `ssid` is longer than 32 bytes, `rsn` longer than 64, or `out`
+/// shorter than 192 bytes.
+pub fn beacon(out: &mut [u8], mac: [u8; 6], ssid: &[u8], channel: u8, rsn: Option<&[u8]>) -> usize {
+    assert!(ssid.len() <= 32 && rsn.is_none_or(|r| r.len() <= 64) && out.len() >= 192);
     let mut n = 0;
     let mut put = |bytes: &[u8]| {
         out[n..n + bytes.len()].copy_from_slice(bytes);
@@ -1043,10 +1213,11 @@ pub fn beacon(out: &mut [u8], mac: [u8; 6], ssid: &[u8], channel: u8) -> usize {
     put(&mac);
     put(&[0, 0]);
     // Timestamp (the firmware fills it in), interval 100 TU, capability:
-    // ESS, short preamble, short slot time.
+    // ESS, short preamble, short slot time, and Privacy with RSN.
     put(&[0; 8]);
     put(&100u16.to_le_bytes());
-    put(&0x0421u16.to_le_bytes());
+    let privacy = if rsn.is_some() { 0x0010 } else { 0 };
+    put(&(0x0421u16 | privacy).to_le_bytes());
     // SSID, with the hidden-SSID byte (0: visible) counted in its length.
     #[expect(clippy::cast_possible_truncation, reason = "at most 32, checked")]
     put(&[0, ssid.len() as u8 + 1]);
@@ -1058,6 +1229,10 @@ pub fn beacon(out: &mut [u8], mac: [u8; 6], ssid: &[u8], channel: u8) -> usize {
     put(&[3, 1, channel]);
     put(&[5, 4, 0, 1, 0, 0]);
     put(&[42, 1, 0]);
+    // RSN, in element ID order.
+    if let Some(rsn) = rsn {
+        put(rsn);
+    }
     // Extended supported rates: 24, 36, 48, 54.
     put(&[50, 4, 0x30, 0x48, 0x60, 0x6C]);
     n
