@@ -135,8 +135,8 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
     )
     .ok();
 
-    let mut template = [0u8; 128];
-    let n = uwe5622_wifi::beacon(&mut template, info.mac, SSID, CHANNEL);
+    let mut template = [0u8; 192];
+    let n = uwe5622_wifi::beacon(&mut template, info.mac, SSID, CHANNEL, None);
     wifi.start_ap(ctx, &template[..n], &mut other)?;
     writeln!(
         log,
