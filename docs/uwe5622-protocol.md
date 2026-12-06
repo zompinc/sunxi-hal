@@ -24,6 +24,23 @@ Unless the second table says otherwise, files are from the Orange Pi kernel tree
 | [tty-sdio/tty.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/tty-sdio/tty.h), [tty-sdio/tty.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/tty-sdio/tty.c)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Bluetooth channels and framing                                                                   |
 | [unisocwifi/wl_intf.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/wl_intf.h), [unisocwifi/wl_intf.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/wl_intf.c)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Wi-Fi channels                                                                                   |
 
+Wi-Fi (section 11) draws on these files. The Orange Pi ones are at the commit above, below `drivers/net/wireless/uwe5622/unisocwifi/` unless a path says otherwise; the others are pinned to the commit in their URL.
+
+| File                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | What it contributed                                                                                                         |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| [msg.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/msg.h), [cmdevt.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/cmdevt.h), [cmdevt.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/cmdevt.c)                                                                                                                                                                                                                                                                                                                           | Common byte, command header, command and event IDs, payload layouts, reply matching, status codes, timeouts, event handling |
+| [api_version.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/api_version.c), [version.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/version.h)                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | SYNC_VERSION payload and the host's API version table                                                                       |
+| [rf_marlin3.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/rf_marlin3.c), [rf_marlin3.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/rf_marlin3.h)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Wi-Fi .ini parsing, DOWNLOAD_INI section layouts and CRC                                                                    |
+| [main.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/main.c), [wl_core.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/wl_core.c), [wl_core.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/wl_core.h), [sprdwl.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/sprdwl.h)                                                                                                                                                      | Bring-up order, MAC address choice, size limits, interface open and close                                                   |
+| [cfg80211.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/cfg80211.c), [cfg80211.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/cfg80211.h), [reg_domain.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/reg_domain.c), [dbg_ini_util.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/dbg_ini_util.c)                                                                                                                          | AP start, beacon template, keys, cipher mapping, regulatory rules, capabilities the host advertises                         |
+| [txrx.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/txrx.c), [tx_msg.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/tx_msg.c), [tx_msg.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/tx_msg.h), [qos.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/qos.c)                                                                                                                                                                | TX descriptor, alignment pad, special frames sent as commands, credits and colors, TX timeouts                              |
+| [rx_msg.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/rx_msg.c), [rx_msg.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/rx_msg.h), [mm.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/mm.c), [reorder.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/reorder.c), [work.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/work.c) | RX dispatch, RX descriptor, packed RX, Block Ack handling, deferred commands                                                |
+| [unisocwifi/Makefile](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/Makefile), [unisocwifi/Kconfig](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwifi/Kconfig), [uwe5622/Makefile](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/Makefile)                                                                                                                                                                                                                                                                                                    | Wi-Fi build options, firmware path                                                                                          |
+| [unisocwcn/platform/wcn_boot.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c), [loopcheck.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwcn/platform/loopcheck.c), [wcn_procfs.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/71144529b0334d1488624c41d0d3ba0cb03dd4c1/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_procfs.c)                                                                                                                                                                                                                                                        | Powering Wi-Fi on, when the .ini is downloaded, antenna count, how the host asserts the firmware                            |
+| [orangepi-build linux-6.1-sun50iw9-next.config](https://github.com/orangepi-xunlong/orangepi-build/blob/7f24222b928eab94780f2af03289ce527e07241e/external/config/kernel/linux-6.1-sun50iw9-next.config)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Kernel options for this tree (`UNISOC_WIFI_PS=y`, `AW_WIFI_DEVICE_UWE5622=y`)                                               |
+| [armbian/uwe5622 Makefile](https://github.com/armbian/uwe5622/blob/5c07ece40fdb6868fc6e013afb24c9fd02a3fb46/Makefile), [unisocwifi/Makefile](https://github.com/armbian/uwe5622/blob/5c07ece40fdb6868fc6e013afb24c9fd02a3fb46/unisocwifi/Makefile)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | How Armbian's copy of the driver differs in build options and firmware path                                                 |
+| [armbian/firmware uwe5622/wifi_2355b001_1ant.ini](https://github.com/armbian/firmware/blob/85521a44f05d300b70f1e48e3dbda3c03f0a4231/uwe5622/wifi_2355b001_1ant.ini), [wifi_2355b001_1ant.ini](https://github.com/armbian/firmware/blob/85521a44f05d300b70f1e48e3dbda3c03f0a4231/wifi_2355b001_1ant.ini)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Text format and value counts only; no values are reproduced here                                                            |
+
 Bluetooth (section 8) also draws on these files. The Orange Pi ones are at the commit above; the others are pinned to the commit in their URL.
 
 | File                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | What it contributed                                                                                                                                                        |
@@ -378,7 +395,7 @@ Other channel numbers are unused in this tree. A comment in `wl_intf.c` describe
 
 Bluetooth framing: H4 packets (packet-type byte first), with command and ACL packets zero-padded on TX. Details in section 8.
 
-Wi-Fi command framing (out of scope here, from a comment in `sdiohal_main.c`): after the 4-byte bus header, a command starts with 1 byte "common", 1 byte command ID, 16-bit LE payload length, 32-bit LE millisecond time, 1 signed byte status, 1 byte response count, 2 reserved bytes, then the payload.
+Wi-Fi framing: after the 4-byte bus header, a command, reply or event starts with a 12-byte header (1 byte "common", 1 byte ID, 16-bit LE length that includes the header, 32-bit LE millisecond time, 1 signed byte status, 1 byte response count, 2 reserved bytes); data uses an 11-byte descriptor instead. Details in section 11.
 
 ## 6. AT commands
 
@@ -681,3 +698,700 @@ Tested on an Orange Pi Zero 2W with Armbian's `wcnmodem.bin` (947,120 bytes) and
 1. **Bluetooth RX framing.** Whether the controller ever pads RX payloads or splits one HCI packet across two bus packets (section 8.3). Log raw channel 17 payloads during the first tests.
 1. **Core enable reply layout.** Whether offset 6 of its Command Complete is a status or the low byte of a "mode" word (section 8.6).
 1. **TX padding tolerance.** Whether the chip accepts command and ACL packets without Linux's 1 - 4 zero pad bytes (section 8.2). Not worth testing unless the padding gets in the way.
+1. **Wi-Fi AP SME.** Whether our firmware sets GET_INFO fw_capa bit 3 (section 11.4.3). The AP design of section 11 assumes it does; without it the host would have to handle Authentication and Association frames itself.
+1. **Wi-Fi probe responses.** Whether the firmware answers probe requests from the beacon template on its own (section 11.5.2).
+1. **SET_REGDOM.** Whether the firmware needs it before START_AP, and whether it reads exactly N x 28 bytes of rules (section 11.4.4).
+1. **Wi-Fi .ini on the board.** Whether the board's Linux has `/lib/firmware/wifi_2355b001_1ant.ini` (or the `uwe5622/` one) byte-identical to armbian/firmware, and what DOWNLOAD_INI replies with if section 3 is left out (section 11.4.2).
+1. **Wi-Fi credits.** The credit_capa our firmware reports, and whether credits arrive before the first data frame (section 11.8.4).
+1. **Special frames on the data channel.** Whether EAPOL, ARP and DHCP work on channel 10, or must go through TX_DATA (section 11.7.2).
+1. **Station event order.** Which of NEW_STATION and STA_LUT_INDEX comes first (section 11.6.2).
+1. **Block Ack reject.** What the firmware does when the host rejects or ignores an ADDBA request (section 11.10).
+1. **Packed RX stride.** The 28 added in the packed-frame step of section 11.9; check against a real packed message.
+1. **FW_PWR_DOWN with no answer.** Whether the firmware stays awake if the host never answers, or answers 0 (section 11.11.1).
+
+## 11. Wi-Fi
+
+This section covers what a host needs to run the chip as an access point (AP). The Linux driver (`sprdwl_ng`) also does station, P2P, scanning, scheduled scan, NAN, TDLS, roaming offload, RTT, IBSS and RF test ("NPI") work through the same command set; those IDs are listed in 11.3 but their payloads are not described. Sources are in the Wi-Fi table of the Provenance section.
+
+### 11.1 Layers and channels
+
+1. Every Wi-Fi message is one bus packet (section 4): the 4-byte bus header, then the Wi-Fi message. The bus header's len is the Wi-Fi message length.
+1. Host to chip: commands on TX channel 8, data on TX channel 10.
+1. Chip to host: command replies and events on RX channel 22, data on RX channel 24, a firmware packet log on RX channel 23 (debug only; a host can drop it).
+1. The host classifies each received message by the type bits of its first byte (11.2.1), not by the channel it arrived on. Linux runs all three RX channels through the same dispatcher.
+1. Powering Wi-Fi on once the firmware runs puts nothing on the bus (`start_marlin` for the Wi-Fi subsystem only does bookkeeping, as for Bluetooth in section 8.4). The first Wi-Fi bytes the chip sees are the SYNC_VERSION command (11.4.1).
+1. Commands get replies (11.2.3); data is paced by credits (11.8.4). There is no other acknowledgement.
+
+### 11.2 Message header
+
+#### 11.2.1 The common byte
+
+Byte 0 of every command, reply and event:
+
+| Bits | Field  | Meaning                                                                                                                                                               |
+| ---- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2:0  | type   | 0 command (host to chip) or command reply (chip to host); 1 event; 2 data (TX); 3 received data with an RX descriptor (11.9); 4 PCIe address (not SDIO); 5 packet log |
+| 3    | resume | Called the "resume bit". The host sends 0. On RX Linux reads it only for wakeup statistics                                                                            |
+| 4    | rsp    | In a command: 1 = the host wants a reply. Linux sets 1 on every command                                                                                               |
+| 7:5  | ctx_id | Interface context the message belongs to (0 - 2). Assigned by the firmware at OPEN (11.4.5)                                                                           |
+
+The TX data descriptor (11.8.2) and the RX descriptor (11.9) use byte 0 differently, but the type is always in bits 2:0.
+
+#### 11.2.2 Command, reply and event header (12 bytes)
+
+| Offset | Size | Field   | Meaning                                                                                                                               |
+| ------ | ---- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 0      | 1    | common  | Type 0 for commands and replies, 1 for events                                                                                         |
+| 1      | 1    | id      | Command ID (0 - 127) or event ID (0x80 - 0xFF), 11.3                                                                                  |
+| 2      | 2    | len     | LE16 length of the whole message **including** these 12 bytes                                                                         |
+| 4      | 4    | mstime  | LE32 host time in milliseconds when the command was built. The firmware copies it into the reply; the host uses it to match the reply |
+| 8      | 1    | status  | Signed. 0 in commands; the firmware's result in replies (11.2.3)                                                                      |
+| 9      | 1    | rsp_cnt | Set by the firmware: a running count of replies and events; 0 means old firmware. The check Linux had for it is compiled out          |
+| 10     | 2    | -       | Reserved, 0                                                                                                                           |
+| 12     | n    | payload | Command-specific. "Payload" below always means the bytes after this header                                                            |
+
+Size limits Linux uses: a command message up to 1596 bytes; a reply or event up to 1092 bytes (a received message claiming more than 2048 is treated as corrupt); a data TX message up to 1672 bytes; data RX up to 1676 (the bus maximum).
+
+#### 11.2.3 Replies, matching and timeouts
+
+1. One command is outstanding at a time. The host sends it, then waits for a type 0 message on RX channel 22.
+1. A reply is accepted only if the host has no reply yet for the current command, its mstime equals the mstime sent and its ID equals the command's. Anything else is discarded.
+1. Received replies and events are dropped if ctx_id is above 2, and replies if the ID is above 85 or the length above 2048.
+1. Timeouts: 3000 ms for most commands, 5500 ms for DISCONNECT, 9000 ms for SCAN. When a reply does not come, Linux asserts the firmware (11.11.4), except for CLOSE.
+1. Linux treats any matched reply as success and largely ignores the status byte; it hands the payload to the caller. The one exception: a DOWNLOAD_INI reply with status -9, -10 or -11 makes Linux assert the firmware.
+1. Linux holds commands in its send queue for at most 3000 ms and data for at most 4000 ms; anything older is dropped unsent.
+
+| Status | Meaning                          |
+| ------ | -------------------------------- |
+| 0      | OK                               |
+| -1     | Argument error                   |
+| -2     | Get result error                 |
+| -3     | Execution error                  |
+| -4     | Allocation failure               |
+| -5     | Wrong Wi-Fi mode                 |
+| -6     | Generic error                    |
+| -7     | Cannot execute now               |
+| -8     | Not supported                    |
+| -9     | CRC error (DOWNLOAD_INI)         |
+| -10    | Bad section index (DOWNLOAD_INI) |
+| -11    | Length error (DOWNLOAD_INI)      |
+| -127   | Other                            |
+
+#### 11.2.4 Events
+
+Events are type 1 messages with the same 12-byte header and an ID of 0x80 or above. They are not replies: the host does not match them to a command and never acknowledges them at this level. A few need a command in answer; that is noted where each is described.
+
+### 11.3 Command and event IDs
+
+Commands (host to chip). The "Where" column points to the subsection for those an AP host uses.
+
+| ID  | Name               | Where   | ID  | Name                    | Where      |
+| --- | ------------------ | ------- | --- | ----------------------- | ---------- |
+| 0   | ERR                | -       | 33  | NPI_MSG                 | RF test    |
+| 1   | GET_INFO           | 11.4.3  | 34  | NPI_GET                 | RF test    |
+| 2   | SET_REGDOM         | 11.4.4  | 35  | ASSERT                  | 11.11.4    |
+| 3   | OPEN               | 11.4.5  | 36  | FLUSH_SDIO              | -          |
+| 4   | CLOSE              | 11.4.5  | 37  | ADD_TX_TS               | WMM-AC     |
+| 5   | POWER_SAVE         | 11.11.2 | 38  | DEL_TX_TS               | WMM-AC     |
+| 6   | SET_PARAM          | 11.5.4  | 39  | MULTICAST_FILTER        | -          |
+| 7   | SET_CHANNEL        | 11.5.2  | 40  | ADDBA_REQ               | 11.10      |
+| 8   | REQ_LTE_CONCUR     | -       | 41  | DELBA_REQ               | 11.10      |
+| 9   | SYNC_VERSION       | 11.4.1  | 56  | LLSTAT                  | statistics |
+| 10  | CONNECT            | station | 57  | CHANGE_BSS_IBSS_MODE    | IBSS       |
+| 11  | SCAN               | station | 58  | IBSS_JOIN               | IBSS       |
+| 12  | SCHED_SCAN         | station | 59  | SET_IBSS_ATTR           | IBSS       |
+| 13  | DISCONNECT         | station | 60  | IBSS_LEAVE              | IBSS       |
+| 14  | KEY                | 11.7.1  | 61  | IBSS_VSIE_SET           | IBSS       |
+| 15  | SET_PMKSA          | station | 62  | IBSS_VSIE_DELETE        | IBSS       |
+| 16  | GET_STATION        | 11.5.4  | 63  | IBSS_SET_PS             | IBSS       |
+| 17  | START_AP           | 11.5.2  | 64  | RND_MAC                 | station    |
+| 18  | DEL_STATION        | 11.6.3  | 65  | GSCAN                   | station    |
+| 19  | SET_BLACKLIST      | 11.5.4  | 66  | RTT                     | RTT        |
+| 20  | SET_WHITELIST      | 11.5.4  | 67  | NAN                     | NAN        |
+| 21  | TX_MGMT            | P2P     | 68  | BA                      | 11.10      |
+| 22  | REGISTER_FRAME     | 11.6.4  | 69  | SET_PROTECT_MODE        | -          |
+| 23  | REMAIN_CHAN        | P2P     | 70  | GET_PROTECT_MODE        | -          |
+| 24  | CANCEL_REMAIN_CHAN | P2P     | 71  | SET_MAX_CLIENTS_ALLOWED | 11.5.4     |
+| 25  | SET_IE             | 11.5.1  | 72  | TX_DATA                 | 11.8.3     |
+| 26  | NOTIFY_IP_ACQUIRED | 11.11.5 | 73  | NAN_DATA_PATH           | NAN        |
+| 27  | SET_CQM            | station | 74  | SET_TLV                 | -          |
+| 28  | SET_ROAM_OFFLOAD   | station | 75  | RSSI_MONITOR            | station    |
+| 29  | SET_MEASUREMENT    | station | 76  | DOWNLOAD_INI            | 11.4.2     |
+| 30  | SET_QOS_MAP        | station | 77  | RADAR_DETECT            | DFS        |
+| 31  | TDLS               | TDLS    | 78  | HANG_RECEIVED           | 11.11.3    |
+| 32  | 11V                | station | 79  | RESET_BEACON            | 11.5.3     |
+|     |                    |         | 80  | VOWIFI_DATA_PROTECT     | -          |
+|     |                    |         | 83  | SET_WOWLAN              | suspend    |
+|     |                    |         | 84  | PACKET_OFFLOAD          | -          |
+
+IDs 42 - 55, 81, 82 and 85 are not defined.
+
+Events (chip to host):
+
+| ID   | Name                | Where or payload                                                   |
+| ---- | ------------------- | ------------------------------------------------------------------ |
+| 0x80 | CONNECT             | station                                                            |
+| 0x81 | DISCONNECT          | station; LE16 reason                                               |
+| 0x82 | SCAN_DONE           | station                                                            |
+| 0x83 | MGMT_FRAME          | 11.6.4                                                             |
+| 0x84 | MGMT_TX_STATUS      | P2P, result of TX_MGMT                                             |
+| 0x85 | REMAIN_CHAN_EXPIRED | P2P                                                                |
+| 0x86 | MIC_FAIL            | TKIP MIC failure: key ID u8, multicast flag u8                     |
+| 0x88 | GSCAN_FRAME         | station                                                            |
+| 0x89 | RSSI_MONITOR        | station                                                            |
+| 0x90 | COEX_BT_ON_OFF      | 11.11.5                                                            |
+| 0xA0 | NEW_STATION         | 11.6.1                                                             |
+| 0xA1 | RADAR_DETECTED      | DFS                                                                |
+| 0xB0 | CQM                 | station                                                            |
+| 0xB1 | MEASUREMENT         | station                                                            |
+| 0xB2 | TDLS                | TDLS                                                               |
+| 0xB3 | SDIO_FLOWCON        | 11.8.4                                                             |
+| 0xE0 | SDIO_SEQ_NUM        | Linux ignores it                                                   |
+| 0xF2 | RTT                 | RTT                                                                |
+| 0xF3 | BA                  | 11.10                                                              |
+| 0xF4 | NAN                 | NAN                                                                |
+| 0xF5 | STA_LUT_INDEX       | 11.6.2                                                             |
+| 0xF6 | HANG_RECOVERY       | 11.11.3                                                            |
+| 0xF7 | THERMAL_WARN        | 11.11.3                                                            |
+| 0xF8 | SUSPEND_RESUME      | 11.11.2                                                            |
+| 0xF9 | WFD_MIB_CNT         | Wi-Fi Display statistics                                           |
+| 0xFA | FW_PWR_DOWN         | 11.11.1                                                            |
+| 0xFB | CHAN_CHANGED        | The firmware moved the AP: initiator u8 (1 = firmware), channel u8 |
+
+### 11.4 Bring-up
+
+After the firmware has booted (section 3), Linux brings Wi-Fi up in this order:
+
+1. SYNC_VERSION (11.4.1).
+1. DOWNLOAD_INI, sections 1, 2 and, if present, 3 (11.4.2). On Allwinner boards the "is the INI needed" check always says yes, so this runs at every start.
+1. GET_INFO (11.4.3).
+1. Linux registers the wireless device. If the firmware reports 802.11d support (GET_INFO fw_std bit 0), the kernel's regulatory code then triggers SET_REGDOM (11.4.4).
+1. OPEN (11.4.5) when a network interface is brought up. Linux creates a station interface at boot; hostapd turns it into an AP by changing its type, which Linux carries out as CLOSE (old mode) then OPEN (mode 2).
+1. AP start: SET_IE and START_AP (11.5).
+
+Everything here is a command with a reply, one at a time on channel 8.
+
+#### 11.4.1 SYNC_VERSION (9)
+
+Exchanges API version tables so both sides know which messages the other understands. Payload, 260 bytes:
+
+| Offset | Size | Meaning                                                                                                  |
+| ------ | ---- | -------------------------------------------------------------------------------------------------------- |
+| 0      | 4    | LE32 main version. The host sends 1                                                                      |
+| 4      | 256  | One byte per message ID 0 - 255 (commands and events): the host's version of that message, 0 = not known |
+
+The host's table has 1 at IDs 0 - 41, 56 - 80, 84, 0x80 - 0x86, 0x88, 0x89, 0xA0, 0xA1, 0xB0 - 0xB3, 0xE0 and 0xF2 - 0xF8, and 0 everywhere else (including 0x90 and 0xF9 - 0xFB, which the host nevertheless handles).
+
+The reply payload has the same layout with the firmware's versions. Before sending any later command, Linux checks that both sides' versions for that ID are non-zero and either equal or a pair it knows to be compatible; otherwise it refuses to send. Every message in this tree is at version 1, so in practice the check is "the firmware knows this ID". A bare-metal host can send the table above and log any ID where the firmware's byte differs.
+
+#### 11.4.2 DOWNLOAD_INI (76)
+
+Sends the board's RF calibration and configuration, read from a text .ini file, in up to three sections: one command per section, each waiting for its reply. Payload:
+
+| Offset | Size | Meaning                                     |
+| ------ | ---- | ------------------------------------------- |
+| 0      | 1    | Section number: 1, 2 or 3                   |
+| 1      | 3    | 0                                           |
+| 4      | n    | Section data (layouts below)                |
+| 4 + n  | 2    | LE16 CRC over the n section data bytes only |
+
+CRC: CRC-16/MODBUS, that is the reflected polynomial 0xA001 (0x8005 bit-reversed), initial value 0xFFFF, no final XOR. Check value for the ASCII string `123456789`: 0x4B37. (Linux computes it with a 16-entry nibble table; any correct implementation gives the same result.)
+
+A reply status of -9 (CRC), -10 (section index) or -11 (length) means the firmware rejected the section; Linux then asserts the firmware. Section 3 is sent only if the file has an `rf_config` line with at least one value.
+
+##### File name and location
+
+The file is `wifi_<chip id>_<antennas>ant.ini`: the chip ID as 8 lowercase hex digits, then the antenna count, which is 1 for M3L in the chip-ID build. For this chip (ID 0x2355B001) that is `wifi_2355b001_1ant.ini`. The Orange Pi build reads it from `/lib/firmware/`, Armbian's copy of the driver from `/lib/firmware/uwe5622/`. In armbian/firmware the real file is `uwe5622/wifi_2355b001_1ant.ini` (6703 bytes); the root `wifi_2355b001_1ant.ini` is a symbolic link to it.
+
+##### File format
+
+The parser is line based and ignores what it does not recognise:
+
+1. Lines end at CR, LF or NUL. Lines shorter than 5 characters are skipped.
+1. The key starts with a letter or underscore (or a digit, for keys like `2G_Channel_Chain0`) and runs over letters, digits, `_` and `-` (so `ex-Fem_and_ex-LNA_param_setup` is one key). Unknown keys, and bracketed headers like `[Section 3: Board Config TPC]`, are ignored.
+1. Values follow `=`, separated by commas or spaces. Each is parsed like C `strtol` with base 0: decimal, `0x` hex, or a leading `0` for octal. `#` ends the line.
+1. Values fill the key's field in order, at the field's element width (1, 2 or 4 bytes, little-endian). Each key has a fixed number of elements (the layouts below); Armbian's file supplies exactly that many for every key it has. Keys missing from the file leave zeros.
+
+The file's own headers (`[Section 1: Version]` to `[Section 14: rf_tlv_config]`) do not correspond to the three download sections; the key alone decides where a value goes.
+
+##### Download section 1 (328 bytes)
+
+| Offset    | Size | Key                                                                                                                                                     | Element                                                               |
+| --------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| 0         | 2    | `Major`                                                                                                                                                 | u16                                                                   |
+| 2         | 2    | `Minor`                                                                                                                                                 | u16                                                                   |
+| 4         | 2    | `Calib_Bypass`                                                                                                                                          | u16                                                                   |
+| 6         | 1    | `TxChain_Mask`                                                                                                                                          | u8                                                                    |
+| 7         | 1    | `RxChain_Mask`                                                                                                                                          | u8                                                                    |
+| 8         | 8    | `DPD_LUT_idx`                                                                                                                                           | 8 x u8                                                                |
+| 16        | 16   | `TPC_Goal_Chain0`                                                                                                                                       | 8 x u16                                                               |
+| 32        | 16   | `TPC_Goal_Chain1`                                                                                                                                       | 8 x u16                                                               |
+| 48        | 32   | `Chain0_LUT_0` - `Chain0_LUT_7`, 4 bytes each in key order                                                                                              | RF gain index u8, PA bias index u8, DVGA offset s8, residual error s8 |
+| 80        | 32   | `Chain1_LUT_0` - `Chain1_LUT_7`                                                                                                                         | Same                                                                  |
+| 112       | 14   | `2G_Channel_Chain0`                                                                                                                                     | 14 x s8                                                               |
+| 126       | 14   | `2G_Channel_Chain1`                                                                                                                                     | 14 x s8                                                               |
+| 140       | 25   | `5G_Channel_Chain0`                                                                                                                                     | 25 x s8                                                               |
+| 165       | 25   | `5G_Channel_Chain1`                                                                                                                                     | 25 x s8                                                               |
+| 190       | 2    | -                                                                                                                                                       | 0                                                                     |
+| 192       | 4    | `11b_Power`                                                                                                                                             | 4 x u8                                                                |
+| 196       | 8    | `11ag_Power`                                                                                                                                            | 8 x u8                                                                |
+| 204       | 17   | `11n_Power`                                                                                                                                             | 17 x u8                                                               |
+| 221       | 20   | `11ac_Power`                                                                                                                                            | 20 x u8                                                               |
+| 241       | 3    | -                                                                                                                                                       | 0                                                                     |
+| 244 - 251 | 8    | `Green_WIFI_offset`, `HT40_Power_offset`, `VHT40_Power_offset`, `VHT80_Power_offset`, `SAR_Power_offset`, `Mean_Power_offset`, `TPC_mode`, `MAGIC_word` | One s8 each, in that order                                            |
+| 252       | 4    | `reg_domain1`                                                                                                                                           | u32                                                                   |
+| 256       | 4    | `reg_domain2`                                                                                                                                           | u32                                                                   |
+| 260       | 39   | `BW20M`                                                                                                                                                 | 39 x u8                                                               |
+| 299       | 21   | `BW40M`                                                                                                                                                 | 21 x u8                                                               |
+| 320       | 6    | `BW80M`                                                                                                                                                 | 6 x u8                                                                |
+| 326       | 2    | -                                                                                                                                                       | 0                                                                     |
+
+Armbian's file has no `TPC_mode` or `MAGIC_word` line, so those stay 0.
+
+##### Download section 2 (1464 bytes)
+
+| Offset | Size | Key                                                                                                                                                                                                                                                                                                                   | Element                    |
+| ------ | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| 0      | 624  | `Chain0_<ch>`, 39 rows                                                                                                                                                                                                                                                                                                | Each row 16 x s8           |
+| 624    | 624  | `Chain1_<ch>`, 39 rows                                                                                                                                                                                                                                                                                                | Each row 16 x s8           |
+| 1248   | 1    | `DFS_switch`                                                                                                                                                                                                                                                                                                          | u8                         |
+| 1249   | 1    | `power_save_switch`                                                                                                                                                                                                                                                                                                   | u8                         |
+| 1250   | 1    | `ex-Fem_and_ex-LNA_param_setup`                                                                                                                                                                                                                                                                                       | u8                         |
+| 1251   | 1    | `rssi_report_diff`                                                                                                                                                                                                                                                                                                    | s8                         |
+| 1252   | 64   | `address`                                                                                                                                                                                                                                                                                                             | 16 x u32 (debug registers) |
+| 1316   | 64   | `value`                                                                                                                                                                                                                                                                                                               | 16 x u32                   |
+| 1380   | 84   | Coexistence, one u32 each in this order: `bt_performance_cfg0`, `bt_performance_cfg1`, `wifi_performance_cfg0`, `wifi_performance_cfg2`, `strategy_cfg0` - `strategy_cfg2`, `compatibility_cfg0`, `compatibility_cfg1`, `ant_cfg0`, `ant_cfg1`, `isolation_cfg0`, `isolation_cfg1`, `reserved_cfg0` - `reserved_cfg7` | 21 x u32                   |
+
+TX scale rows: `<ch>` is a channel number, and row r sits at offset 16r of its chain's block, with r from this order: channels 1 - 14 are rows 0 - 13, then 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165 are rows 14 - 38. There is no `wifi_performance_cfg1`; the fourth coexistence word is keyed `wifi_performance_cfg2`.
+
+The section 2 command is 12 + 4 + 1464 + 2 = 1482 bytes, inside the 1596-byte command limit.
+
+##### Download section 3 (up to 1500 bytes)
+
+The values of the `rf_config` key, one byte each, as many as the line has (Armbian's file has 14).
+
+#### 11.4.3 GET_INFO (1)
+
+Request payload: TLVs, each LE16 type, LE16 length, value. Linux sends these two, in this order (10 bytes):
+
+| Type | Length | Value  | Meaning                                                                                                      |
+| ---- | ------ | ------ | ------------------------------------------------------------------------------------------------------------ |
+| 2    | 1      | 0 or 1 | "AP version": 1 tells the firmware the host is a debug build. Linux sends 1 unless built as a "user" variant |
+| 1    | 1      | 1      | "4-byte alignment": tells the firmware the host puts a 3-byte pad before each TX data descriptor (11.8.1)    |
+
+(Type 5, "credits via RX data", is sent only over USB.)
+
+Reply payload. Each part after offset 24 is read only if the reply is long enough:
+
+| Offset | Size | Field             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------ | ---- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0      | 4    | chip_model        | LE32                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 4      | 4    | chip_version      | LE32                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 8      | 4    | fw_version        | LE32                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 12     | 4    | fw_std            | Standards: bit 0 802.11d, 1 802.11e, 2 802.11k, 3 802.11r, 4 802.11u, 5 802.11v, 6 802.11w                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 16     | 4    | fw_capa           | Capabilities: bit 0 5 GHz, 1 multi-channel, 2 ACL, 3 **AP SME**, 4 PMK OKC offload, 5 802.11r roam offload, 6 scheduled scan, 7 TDLS, 8 multicast filter, 9 NS offload, 10 RA offload, 11 link-layer statistics, 12 NAN, 13 NDO config, 14 D2D RTT, 15 D2AP RTT, 16 TDLS off-channel, 17 GSCAN, 18 batch scan, 19 PNO, 20 ePNO, 21 RSSI monitor, 22 scan randomisation, 23 additional station, 24 EPR, 25 AP plus station, 26 Wi-Fi logger, 27 keep-alive offload, 28 TX power, 29 IE whitelist |
+| 20     | 1    | max_ap_assoc_sta  | Maximum stations in AP mode                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| 21     | 1    | max_acl_mac_addrs | Maximum ACL (black or white list) entries                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| 22     | 1    | max_mc_mac_addrs  | Maximum multicast filter entries                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| 23     | 1    | wnm_ft_support    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 24     | 2    | ht_cap_info       | 802.11n HT Capabilities Info, as in the HT Capabilities element                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 26     | 2    | ampdu_para        | A-MPDU parameters                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 28     | 16   | ht_mcs_set        | Supported MCS set                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 44     | 4    | vht_cap_info      | 802.11ac VHT Capabilities Info                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| 48     | 8    | vht_mcs_set       | VHT supported MCS and NSS set                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| 56     | 4    | antenna_tx        | LE32                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 60     | 4    | antenna_rx        | LE32                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 64     | 1    | retry_short       |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 65     | 1    | retry_long        |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 66     | 2    | -                 | Reserved                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| 68     | 4    | frag_threshold    | LE32                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 72     | 4    | rts_threshold     | LE32                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 76     | 6    | mac_addr          | The chip's own MAC address                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 82     | 1    | credit_capa       | 0 = TX data needs credits (11.8.4); 1 = no credits                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| 83     | ...  | TLVs              | Same TLV format as the request. Type 1, length 1: the firmware supports the 4-byte alignment pad                                                                                                                                                                                                                                                                                                                                                                                                |
+
+On Linux the HT and VHT fields become the wireless device's advertised capabilities, which hostapd then puts in the beacon (11.5.2). A bare-metal host should build its HT and VHT elements from them.
+
+#### 11.4.4 SET_REGDOM (2)
+
+Tells the firmware which channels and powers are allowed. Payload:
+
+| Offset | Size   | Meaning                                      |
+| ------ | ------ | -------------------------------------------- |
+| 0      | 4      | LE32 number of rules, N                      |
+| 4      | 2      | Country code, 2 ASCII letters (`00` = world) |
+| 6      | 2      | 0                                            |
+| 8      | 28 x N | Rules                                        |
+
+Each rule is seven LE32 words: start frequency in kHz, end frequency in kHz, maximum bandwidth in kHz, maximum antenna gain in mBi, maximum EIRP in mBm, flags, DFS CAC time in ms. The flags are Linux's regulatory rule flags: bit 0 no OFDM, bit 4 DFS, bit 7 no initiating radiation (passive only), bit 11 automatic bandwidth. Linux sends only rules that cover at least one enabled channel.
+
+Linux's built-in world domain, for reference: 2402 - 2482 MHz at 40 MHz, 6 dBi, 20 dBm; 2457 - 2482 MHz at 40 MHz with automatic bandwidth; 2474 - 2494 MHz at 20 MHz, no OFDM; 5170 - 5250 MHz at 160 MHz, automatic bandwidth; 5250 - 5330 MHz at 160 MHz, DFS and automatic bandwidth; 5490 - 5730 MHz at 160 MHz, DFS; 5735 - 5835 MHz at 80 MHz.
+
+On kernel 6.1, Linux sizes the buffer with the kernel's own (larger) rule structure but steps the rules at 28 bytes, so its message carries extra bytes after the last rule. The firmware evidently ignores them (**unverified** that it reads exactly N x 28).
+
+Linux sends SET_REGDOM only if fw_std bit 0 is set. Whether the firmware starts an AP without ever receiving it is **unverified**.
+
+#### 11.4.5 OPEN (3) and CLOSE (4)
+
+OPEN creates an interface in the firmware. Payload, 8 bytes:
+
+| Offset | Size | Meaning                                                                      |
+| ------ | ---- | ---------------------------------------------------------------------------- |
+| 0      | 1    | Mode: 1 station, 2 AP, 4 P2P device, 5 P2P client, 6 P2P GO, 7 IBSS (0 none) |
+| 1      | 1    | 0 (a WFA certification flag)                                                 |
+| 2      | 6    | The interface's MAC address                                                  |
+
+The host sends it with ctx_id 0 in the common byte. The firmware assigns the interface's context ID and returns it in the ctx_id bits of the reply's common byte; the reply payload is 1 byte. Every later command and data packet for that interface carries this ctx_id.
+
+At most one station-or-AP interface, one P2P client-or-GO interface and one P2P device exist at once.
+
+CLOSE removes the interface: payload 1 byte, the mode. Linux ignores the reply.
+
+MAC address Linux uses: the board's `addr_mgt` Wi-Fi address if one is set (on Armbian derived from the SoC chip ID in the same way as the Bluetooth address in section 8.10, but as a separate address), else the address from GET_INFO, else a built-in default. For an AP on the built-in default, Linux toggles bit 4 of byte 0 and sets bit 1 (locally administered).
+
+### 11.5 Starting the AP
+
+hostapd drives this on Linux. There is no "start AP with these parameters" command: the host hands the firmware a complete beacon frame as a template, and the firmware takes SSID, channel, rates, security and capabilities from it.
+
+#### 11.5.1 SET_IE (25)
+
+Extra information elements the firmware adds to specific frames. Payload:
+
+| Offset | Size | Meaning                                                                                                                              |
+| ------ | ---- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 0      | 1    | Frame type: 0 beacon, 1 probe request, 2 probe response, 3 association request, 4 association response, 5 beacon head, 6 beacon tail |
+| 1      | 2    | LE16 length of the IEs                                                                                                               |
+| 3      | n    | The IEs                                                                                                                              |
+
+Before START_AP, Linux sends SET_IE for types 0, 2 and 4 with hostapd's extra IEs for those frames, each only if non-empty (typically WPS or vendor elements; a plain open or WPA2-PSK setup may have none). hostapd's later beacon updates are also SET_IE only.
+
+#### 11.5.2 START_AP (17)
+
+Payload: LE16 template length, then the template.
+
+The template is a beacon frame built from hostapd's beacon head and tail, with one change: an extra byte at the end of the SSID element.
+
+| Part            | Content                                                                                                                                                                           |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bytes 0 - 23    | 802.11 management header: frame control 0x0080 (beacon), duration 0, DA ff:ff:ff:ff:ff:ff, SA = BSSID = the AP's MAC, sequence control 0                                          |
+| Bytes 24 - 31   | Timestamp (zero; the firmware fills it in)                                                                                                                                        |
+| Bytes 32 - 33   | Beacon interval in TU, LE16                                                                                                                                                       |
+| Bytes 34 - 35   | Capability Information, LE16 (ESS, Privacy for WPA2, Short Slot Time, and so on)                                                                                                  |
+| Byte 36         | Element ID 0 (SSID)                                                                                                                                                               |
+| Byte 37         | SSID length L, plus 1                                                                                                                                                             |
+| Bytes 38 - 37+L | The SSID                                                                                                                                                                          |
+| Byte 38+L       | Hidden-SSID mode, counted inside the SSID element's length: 0 visible, 1 hidden by a zero-length SSID, 2 hidden by a zeroed SSID                                                  |
+| Rest of head    | The remaining head elements in order (Supported Rates, DS Parameter Set with the channel, TIM)                                                                                    |
+| Tail            | hostapd's tail elements in order (Country, ERP, RSN, Extended Supported Rates, HT Capabilities, HT Operation, Extended Capabilities, VHT elements, WMM vendor element, and so on) |
+
+For a hidden SSID, hostapd's head carries an empty SSID element; Linux still inserts the real SSID into the template. The template length is head length + 1 + (hidden ? L : 0) + tail length.
+
+1. **Channel.** There is no separate channel command for an AP: the firmware takes the channel from the DS Parameter Set element (and the secondary channel from HT Operation). SET_CHANNEL (7, payload 1 byte) exists but Linux does not use it for an AP. A debug option in `dbg_ini_util.c` that forces the AP channel does it by rewriting exactly those elements (and the rates) in the template, which confirms where the firmware looks.
+1. **Security** is described by the template too: the Privacy bit and the RSN element. There is no separate "security mode" command.
+1. **Beacons** are transmitted by the firmware from the template. Whether it also answers probe requests itself is not stated in the source; since Linux never registers for probe requests on this kernel (11.6.4), it must (inferred, **unverified**).
+
+#### 11.5.3 Stopping
+
+Linux's "stop AP" only marks the interface down on the host and sends nothing. The AP ends with CLOSE, mode 2. RESET_BEACON (79) is used only by the DFS master feature, which this build does not enable.
+
+#### 11.5.4 Other AP commands
+
+None of these is needed to start a basic AP.
+
+| Command                                | Payload                                                                                                                                |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| SET_PARAM (6)                          | LE32 RTS threshold, LE32 fragmentation threshold                                                                                       |
+| SET_MAX_CLIENTS_ALLOWED (71)           | LE32 maximum number of stations                                                                                                        |
+| SET_BLACKLIST (19), SET_WHITELIST (20) | Sub-command u8 (add or delete), count u8, then count 6-byte MAC addresses; only with fw_capa bit 2 (ACL)                               |
+| GET_STATION (16)                       | No payload. Reply 12 bytes: flags u8, MCS u8, legacy rate LE16, spatial streams u8, signal s8, noise u8, reserved u8, LE32 TX failures |
+
+### 11.6 Station management
+
+With fw_capa bit 3 (AP SME) set, the firmware handles Authentication and (Re)Association itself and tells the host the result; the host never sees those frames.
+
+#### 11.6.1 NEW_STATION event (0xA0)
+
+| Offset | Size | Meaning                                                                                                                                      |
+| ------ | ---- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0      | 1    | 1 = a station associated, 0 = a station left                                                                                                 |
+| 1      | 6    | Station MAC                                                                                                                                  |
+| 7      | 2    | LE16 length of the IEs that follow                                                                                                           |
+| 9      | n    | The IEs of the station's (Re)Association Request. For WPA2 these include the station's RSN element, which the 4-way handshake checks against |
+
+Linux passes this to hostapd as "new station" or "station deleted". hostapd then runs the 4-way handshake (11.7).
+
+#### 11.6.2 STA_LUT_INDEX event (0xF5)
+
+The firmware's station table index ("LUT index") for a peer. Payload, 12 bytes:
+
+| Offset | Size | Meaning                           |
+| ------ | ---- | --------------------------------- |
+| 0      | 1    | ctx_id of the interface           |
+| 1      | 1    | Action: 0 delete, 1 add, 2 update |
+| 2      | 1    | LUT index                         |
+| 3      | 6    | Peer MAC                          |
+| 9      | 1    | 1 = the peer supports HT          |
+| 10     | 1    | 1 = the peer supports VHT         |
+| 11     | 1    | Padding                           |
+
+1. The host keeps a MAC to LUT index map (up to 32 entries) and puts the destination's index in every TX descriptor (11.8.2).
+1. Group (broadcast and multicast) frames from an AP use LUT index 4; from a P2P GO, 5. Linux treats indexes below 6 as the firmware's fixed entries.
+1. Linux drops unicast TX to a destination it has no index for, so the "add" must have arrived before the host sends EAPOL message 1. The order in which the firmware sends NEW_STATION and STA_LUT_INDEX is not stated (**unverified**); a host should wait for both.
+
+#### 11.6.3 DEL_STATION (18)
+
+Removes a station. Payload: 6-byte MAC, then LE16 reason code (802.11 reason, for example 3 "leaving"). The firmware sends the Deauthentication frame.
+
+#### 11.6.4 Management frames to the host
+
+The firmware forwards the management frame subtypes the host registered for with REGISTER_FRAME (22), in event MGMT_FRAME (0x83): type u8 (1 normal frame, 2 deauthentication, 3 disassociation, 4 scan result, 5 roaming), channel u8, signal s8, reserved u8, BSSID 6 bytes, LE16 frame length, then the frame.
+
+On kernel 5.8 and later, Linux's registration hook in this tree never sends REGISTER_FRAME (its "register" flag stays false), and Armbian's copy has the same code. So on the Orange Pi 6.1 kernel hostapd receives no management frames from the firmware at all, and AP operation relies entirely on the firmware's AP SME and on NEW_STATION. A bare-metal AP host can skip REGISTER_FRAME and MGMT_FRAME.
+
+### 11.7 Security (WPA2-PSK)
+
+In AP mode the firmware does not run the 4-way handshake; there is no PSK or passphrase command for an AP. The host runs the handshake in software (hostapd on Linux), sending and receiving EAPOL frames, then installs the derived keys with KEY commands. The firmware then encrypts and decrypts with those keys.
+
+#### 11.7.1 KEY (14)
+
+Payload byte 0 is a sub-command: 1 get, 2 set default, 3 add, 4 delete, 5 flush, 6 update, 7 enable, 8 disable, 9 rekey data.
+
+Add (sub-command 3), 27 + key length bytes:
+
+| Offset | Size | Meaning                                                                                                      |
+| ------ | ---- | ------------------------------------------------------------------------------------------------------------ |
+| 0      | 1    | 3                                                                                                            |
+| 1      | 1    | Key index (pairwise keys use 0; hostapd puts the group key at 1 by default)                                  |
+| 2      | 1    | 1 = pairwise, 0 = group                                                                                      |
+| 3      | 6    | The station's MAC for a pairwise key. For a group key, whatever the stack passed (usually nothing, so zeros) |
+| 9      | 16   | Receive sequence counter (packet number). For non-WAPI ciphers only the first 8 bytes are used, the rest 0   |
+| 25     | 1    | Cipher (below)                                                                                               |
+| 26     | 1    | Key length                                                                                                   |
+| 27     | n    | Key bytes (16 for CCMP: the temporal key)                                                                    |
+
+Delete (sub-command 4): key index, pairwise flag, MAC; 9 bytes in all. Set default (sub-command 2): key index; 2 bytes in all. Rekey data (sub-command 9): KEK 16 bytes, KCK 16 bytes, replay counter 8 bytes (station GTK offload; not used by an AP).
+
+Cipher values: 0 none, 1 WEP-40, 2 WEP-104, 3 TKIP, 4 CCMP, 5 "AP TKIP", 6 "AP CCMP", 7 WAPI, 8 AES-CMAC (BIP). Linux sends 4 for CCMP in AP mode as well; 5 and 6 are never sent.
+
+For WPA2-PSK, hostapd's calls turn into these commands:
+
+1. Once the AP is up: KEY add (group, index 1, cipher 4, the GTK), then KEY set default (index 1).
+1. Per station, after message 4 of the handshake: KEY add (pairwise, index 0, the station's MAC, cipher 4, the TK).
+1. When a station leaves: KEY delete for its pairwise key.
+
+Whether the firmware cares if the group key arrives before or after START_AP is **unverified**; hostapd installs it after.
+
+#### 11.7.2 EAPOL and other special frames
+
+Linux sends EAPOL frames (EtherType 0x888E) not on the data channel but as a **command**, TX_DATA (72) on channel 8 (11.8.3), and waits for its reply. The same path carries WAPI (0x88B4), ARP, DHCP (IPv4 UDP source port 67 or 68; IPv6 546 or 547, with the UDP checksum computed by the host) and, in AP mode, IPv6 multicast. Whether the firmware also accepts these on the data channel is **unverified**.
+
+Received EAPOL frames come on the ordinary data path (11.9) as Ethernet frames, with the RX descriptor's eapol bit set.
+
+### 11.8 Transmitting data
+
+#### 11.8.1 Message layout on channel 10
+
+| Offset | Size | Content                                                                      |
+| ------ | ---- | ---------------------------------------------------------------------------- |
+| 0      | 3    | Alignment pad (content not significant; announced by GET_INFO TLV type 1)    |
+| 3      | 11   | TX descriptor (11.8.2)                                                       |
+| 14     | n    | The frame as 802.3 Ethernet: destination MAC, source MAC, EtherType, payload |
+
+The pad puts the IP header at offset 28, a multiple of 4. The bus header's len covers all three parts. Linux sometimes leaves up to 3 bytes of slack after the frame; the descriptor's pkt_len tells the firmware the real frame length.
+
+Several data messages can share one bus transfer (section 4.2), at most 100. Each must fit in 1672 bytes, which a 1514-byte Ethernet frame does.
+
+#### 11.8.2 TX descriptor (11 bytes)
+
+| Offset | Size | Bits | Field                 | Meaning                                                                                                          |
+| ------ | ---- | ---- | --------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 0      | 1    | 2:0  | type                  | 2 data (0 when the descriptor is inside TX_DATA, 11.8.3)                                                         |
+|        |      | 3    | direction             | 0 = TX                                                                                                           |
+|        |      | 4    | need_rsp              | 0                                                                                                                |
+|        |      | 7:5  | interface             | ctx_id from OPEN                                                                                                 |
+| 1      | 1    |      | offset                | 11: distance from the start of the descriptor to the frame                                                       |
+| 2      | 1    | 0    | checksum_offload      | 1 = the firmware computes the TCP or UDP checksum                                                                |
+|        |      | 1    | checksum_type         | 1 TCP, 0 UDP                                                                                                     |
+|        |      | 2    | sw_rate               | 1 = send at a basic rate, without aggregation. Linux sets it for ARP, TDLS, pre-authentication and VoWiFi frames |
+|        |      | 3    | wds                   | 0                                                                                                                |
+|        |      | 4    | swq_flag              | 0                                                                                                                |
+|        |      | 5    | -                     | 0                                                                                                                |
+|        |      | 6    | next_buffer_type      | 0                                                                                                                |
+|        |      | 7    | pcie_mh_readcomp      | 0 (PCIe only)                                                                                                    |
+| 3      | 2    |      | pkt_len               | LE16 length of the Ethernet frame                                                                                |
+| 5      | 1    | 3:0  | msdu_tid              | 802.11 TID 0 - 7                                                                                                 |
+|        |      | 7:4  | mac_data_offset       | 0                                                                                                                |
+| 6      | 1    |      | sta_lut_index         | The destination's LUT index (11.6.2); 4 for group frames from an AP                                              |
+| 7      | 2    | 1:0  | color                 | Credit color the frame is charged to (11.8.4)                                                                    |
+|        |      | 15:2 | -                     | 0                                                                                                                |
+| 9      | 2    |      | tcp_udp_header_offset | LE16 offset of the TCP or UDP header from the start of the Ethernet header; only with checksum offload           |
+
+Checksum offload is optional: a host that fills in checksums itself leaves bits 0 - 1 of offset 2 and the field at offset 9 at zero.
+
+TID: Linux derives it from the IP DSCP (or VLAN priority) and uses four queues, TID 0 best effort, 1 background, 4 video, 6 voice. In AP or GO mode it forces group frames to TID 1 (background), with the comment that this avoids a firmware hang.
+
+#### 11.8.3 TX_DATA command (72)
+
+Carries EAPOL and the other special frames of 11.7.2. Command payload:
+
+| Offset | Size | Content                                                                                                                      |
+| ------ | ---- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 0      | 5    | The ASCII bytes `01234`. The source says the firmware needs 16 bytes in front of the frame (this marker plus the descriptor) |
+| 5      | 11   | TX descriptor as in 11.8.2, with type 0                                                                                      |
+| 16     | n    | Ethernet frame                                                                                                               |
+
+No 3-byte pad is used here, and no credit is spent. The command is answered like any other. Linux means to force group frames sent this way to TID 1 too, but writes the TID into the marker bytes instead of the descriptor, so they actually go with TID 0.
+
+#### 11.8.4 Credits
+
+If GET_INFO's credit_capa is 0, the firmware grants TX buffers as credits and the host must not send data frames beyond them. Commands, TX_DATA included, need no credit.
+
+1. There are 4 credit pools, called colors 0 - 3. Linux gives each interface mode the first free color the first time it sends; colors not owned by an open mode are shared and any mode may spend them.
+1. Credits arrive two ways, and both add to the per-color counts:
+   1. Event SDIO_FLOWCON (0xB3): 4 bytes, the credits added to colors 0, 1, 2 and 3. All four 0 means "reset": the host sets every count to 0.
+   1. Every received data message carries 4 bytes at RX descriptor offset 24 (11.9): the credits added to colors 0 - 3.
+1. Each data frame sent costs 1 credit of the color written in its descriptor. A host with one interface can spend its own color and any shared color with credit left.
+1. There is no TX completion event on SDIO.
+1. On HANG_RECOVERY (11.11.3) the firmware resets its credits.
+
+Whether the firmware grants credits before the first data frame, and how many, is not stated (**unverified**); a host should wait for SDIO_FLOWCON before sending data.
+
+### 11.9 Receiving data
+
+A data message on RX channel 24 has type 3 in bits 2:0 of byte 0. After the bus header it starts with a 28-byte RX descriptor; the frame follows as 802.3 Ethernet (the firmware has already converted it from 802.11 and decrypted it).
+
+Bit positions are within the little-endian word at the given offset: 32-bit at offsets 0, 12, 16 and 20, 16-bit at offset 10.
+
+| Offset | Bits  | Field              | Meaning                                                                                                      |
+| ------ | ----- | ------------------ | ------------------------------------------------------------------------------------------------------------ |
+| 0      | 3:0   | host_type          | Bits 2:0 are the type, 3                                                                                     |
+| 0      | 7:4   | ctx_id             | Interface                                                                                                    |
+| 0      | 15:8  | msdu_offset        | Offset of the Ethernet header from the start of the descriptor                                               |
+| 0      | 31:16 | msdu_len           | Length of the Ethernet frame                                                                                 |
+| 4      | 31:0  | -                  | Buffer address (PCIe only)                                                                                   |
+| 8      | 7:0   | short_pkt_num      | Byte. Number of frames packed in this message; 0 or 1 = one frame                                            |
+| 9      | 7:0   | msdu_index_of_mpdu | Byte. Index within an A-MSDU                                                                                 |
+| 10     | 0     | first_msdu_of_buff |                                                                                                              |
+| 10     | 1     | last_msdu_of_buff  |                                                                                                              |
+| 10     | 4     | first_msdu_of_mpdu |                                                                                                              |
+| 10     | 5     | last_msdu_of_mpdu  |                                                                                                              |
+| 10     | 6     | null_frame         |                                                                                                              |
+| 10     | 7     | qos_null_frame     |                                                                                                              |
+| 10     | 8     | first_buff_of_mpdu |                                                                                                              |
+| 10     | 9     | last_buff_of_mpdu  |                                                                                                              |
+| 10     | 10    | sta_lut_valid      |                                                                                                              |
+| 10     | 15:11 | sta_lut_index      | The sender's LUT index                                                                                       |
+| 12     | 0     | more_data          |                                                                                                              |
+| 12     | 1     | eosp               |                                                                                                              |
+| 12     | 2     | pm                 | The sender's power management bit                                                                            |
+| 12     | 3     | bc_mc_w2w          | Broadcast or multicast from a station of this AP, to be relayed                                              |
+| 12     | 4     | bc_mc              | Broadcast or multicast                                                                                       |
+| 12     | 5     | uc_w2w             | Unicast from one station of this AP to another, to be relayed                                                |
+| 12     | 6     | eapol              | The frame is EAPOL                                                                                           |
+| 12     | 7     | vlan               |                                                                                                              |
+| 12     | 8     | snap_present       |                                                                                                              |
+| 12     | 9     | snap_type          |                                                                                                              |
+| 12     | 10    | ba_session         | A Block Ack session exists for this sender and TID; reorder (11.10)                                          |
+| 12     | 11    | ampdu              |                                                                                                              |
+| 12     | 12    | amsdu              |                                                                                                              |
+| 12     | 13    | qos                |                                                                                                              |
+| 12     | 19:16 | tid                |                                                                                                              |
+| 12     | 31:20 | seq_num            | 802.11 sequence number                                                                                       |
+| 16     | 31:0  | pn_low             | Low 32 bits of the packet number                                                                             |
+| 20     | 15:0  | pn_high            | High 16 bits of the packet number                                                                            |
+| 20     | 19:16 | frag_num           |                                                                                                              |
+| 20     | 20    | more_frag          |                                                                                                              |
+| 20     | 21    | retry              |                                                                                                              |
+| 20     | 27:24 | cipher             | 0 WEP-40, 1 TKIP, 2 CCMP, 3 none, 4 WEP-104, 5 GCMP-128, 6 GCMP-256, 7 WAPI, 8 CCMP-256, 9 - 12 BIP variants |
+| 20     | 31    | data_write_done    |                                                                                                              |
+| 24     | bytes | credits            | 4 bytes: credits for colors 0 - 3 (11.8.4)                                                                   |
+
+1. **Packed frames.** If short_pkt_num is above 1, the message holds that many frames, each with its own descriptor. The next descriptor starts ALIGN8(msdu_offset + msdu_len + 28) bytes after the current one. Why 28 is added when msdu_offset already counts the descriptor is **unverified**; log a packed message before relying on it.
+1. **Checksum.** If the bus header's check_sum bit (section 4.1) is set, 2 bytes of hardware checksum follow the frame, at msdu_offset + msdu_len.
+1. **Relaying between stations is the host's job.** Linux sends frames flagged uc_w2w straight back out as TX data to their destination; frames flagged bc_mc_w2w are delivered locally and, if not IP, also sent back out. A bare-metal AP that wants stations to reach each other must do the same.
+1. **Fragments** (frag_num, more_frag) are reassembled by the host.
+1. **Replay check.** Linux checks that the packet number increases per sender and TID and drops replays; nothing in the source suggests the firmware does.
+
+### 11.10 Block Ack
+
+The host takes part in Block Ack in both directions.
+
+Receive side (a station sends A-MPDUs to the AP):
+
+1. The firmware sends event BA (0xF3). Payload: type u8 (0 ADDBA request, 1 ADDBA response, 2 DELBA, 3 BAR, 4 filter, 5 DELBA all, 6 delete TX BA), TID u8, LUT index u8, reserved u8, then for an ADDBA request two LE16 (window start sequence number, window size), and for BAR or filter one LE16 sequence number.
+1. The host answers an ADDBA request with command BA (68), payload 9 bytes: type 1 (ADDBA response), TID, the peer's MAC (6 bytes), result (1 accept, 0 reject).
+1. While a session exists the host reorders received frames by sequence number per sender and TID, with a timeout, and moves its window on BAR events. DELBA ends the session.
+1. What the firmware does after a reject, or with no answer at all, is **unverified**. Rejecting avoids writing a reorder buffer.
+
+Transmit side (optional): after more than 9 frames to an HT peer, Linux requests a session with ADDBA_REQ (40), payload 12 bytes: LUT index, peer MAC (6), dialog token (1), LE16 parameters (bit 0 A-MSDU 0, bit 1 policy 1 = immediate, bits 5:2 TID, bits 15:6 buffer size 64), LE16 timeout 0. The reply payload is result u8 (0 success, 1 failure, 2 timeout, 3 declined), then the parameters echoed. DELBA_REQ (41): LUT index, peer MAC, LE16 parameters (bit 11 initiator, bits 15:12 TID), LE16 reason. A host that never sends ADDBA_REQ just transmits without TX aggregation.
+
+### 11.11 Power save, recovery and faults
+
+#### 11.11.1 Firmware power down
+
+This board's Linux (`CONFIG_UNISOC_WIFI_PS=y`) lets the Wi-Fi core sleep when idle:
+
+1. The firmware sends FW_PWR_DOWN (0xFA) when it wants to sleep.
+1. The host answers with POWER_SAVE (5), sub-type 6, value 1 if it has no TX pending (then it allows bus sleep, section 7), or 0 to refuse.
+1. Before sending data again the host wakes the bus (section 7) and sends POWER_SAVE sub-type 7 ("host wakes firmware"); the first reply payload byte is 1 when the firmware is awake.
+
+A host that always answers 0 should keep the firmware awake; what the firmware does if the event is never answered is **unverified**. Separately, the INI key `power_save_switch` (section 2, offset 1249) configures the firmware's own power save; Armbian's file sets it to 2.
+
+#### 11.11.2 POWER_SAVE (5)
+
+Payload: sub-type u8, value u8. Sub-types: 1 screen on or off, 2 FCC channel, 3 TX power, 4 802.11 power save on or off (from the stack's power management setting), 5 host suspend (value 0) or resume (1), 6 power-down acknowledgement (11.11.1), 7 host wakes firmware. The reply may carry an LE32 result. Event SUSPEND_RESUME (0xF8), LE32, reports 1 once the firmware has resumed. An always-on host needs none of this.
+
+#### 11.11.3 Hang recovery and thermal events
+
+1. HANG_RECOVERY (0xF6), LE32 action: 0 recovery begins, 1 ends. On begin, the host stops sending data and sends HANG_RECEIVED (78, no payload) so the firmware can reset its credits. Linux sends no other command until the end event.
+1. THERMAL_WARN (0xF7), LE32: 0 resume TX, 1 stop data TX (commands still go), 2 shut Wi-Fi down; on 2 the host sends CLOSE for each open interface.
+
+#### 11.11.4 Asserting the firmware
+
+When a command times out (except CLOSE), Linux forces a firmware crash dump. In this build (`ATCMD_ASSERT`) it does so through the WCN platform driver's assert path, not with the Wi-Fi ASSERT command (35). The assert text names the command and a reason: 0 scan error, 1 response count error, 2 handle flag error, 3 command reply timeout, 4 INI load failed, 5 INI download failed. Recovery means booting the chip again (section 3). A bare-metal host does not need to assert: log the timeout and reboot the chip.
+
+#### 11.11.5 Other
+
+1. COEX_BT_ON_OFF (0x90), u8: 1 = Bluetooth on. Linux only changes how it schedules its own TX; nothing to send.
+1. No keep-alive: Linux sends no Wi-Fi command on a timer.
+1. NOTIFY_IP_ACQUIRED (26): IP type u8 (1 IPv4, 2 IPv6), then the address. Station mode only.
+
+### 11.12 Build options
+
+The Orange Pi Wi-Fi driver (module `sprdwl_ng`; `CONFIG_WLAN_UWE5622=m`, `CONFIG_SPRDWL_NG=m`) is built with these switches, which decide the behaviour described above:
+
+| On                                                                                                                                                                                                                                  | Effect here                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `UWE5621_FTR`                                                                                                                                                                                                                       | The 11-byte TX descriptor (instead of an older data header) |
+| `OTT_UWE`                                                                                                                                                                                                                           | The 3-byte TX pad and GET_INFO TLV type 1                   |
+| `ATCMD_ASSERT`                                                                                                                                                                                                                      | Assert through the platform driver (11.11.4)                |
+| `RX_HW_CSUM`                                                                                                                                                                                                                        | Honour the bus check_sum bit on RX data (11.9)              |
+| `WL_CONFIG_DEBUG` (unless a "user" build)                                                                                                                                                                                           | GET_INFO TLV type 2, value 1                                |
+| `UNISOC_WIFI_PS` (from `CONFIG_UNISOC_WIFI_PS=y`)                                                                                                                                                                                   | Firmware power down handling (11.11.1)                      |
+| `IBSS_SUPPORT`, `IBSS_RSN_SUPPORT`, `NAN_SUPPORT`, `RTT_SUPPORT`, `ACS_SUPPORT`, `WMMAC_WFA_CERTIFICATION`, `COMPAT_SAMPILE_CODE`, `RND_MAC_SUPPORT`, `TCPACK_DELAY_SUPPORT`, `SPLIT_STACK`, `PPPOE_LLC_SUPPORT`, `SYNC_DISCONNECT` | Features an AP does not need                                |
+
+Off: `DFS_MASTER`, `SOFTAP_HOOK`, `RX_NAPI`, `CP2_RESET_SUPPORT`, `SPRDWL_TX_SELF`, `TCP_ACK_DROP_SUPPORT`, `WOW_SUPPORT`, `STA_SOFTAP_SCC_MODE`.
+
+Armbian's copy of the driver uses the same 11-byte descriptor and 3-byte pad unconditionally (the `UWE5621_FTR` switch is gone), turns `CP2_RESET_SUPPORT` on, sets `WL_CONFIG_DEBUG` only with a debug flag, and reads firmware and INI files from `/lib/firmware/uwe5622/`.
+
+### 11.13 Minimal sequences
+
+Open AP. Every command waits for its reply; "ctx" is the ID OPEN returned.
+
+1. Boot the firmware (section 3).
+1. SYNC_VERSION with the host's table.
+1. DOWNLOAD_INI section 1, section 2, section 3.
+1. GET_INFO with TLVs type 2 and 1. Keep the MAC, fw_capa (check bit 3, AP SME), credit_capa and the HT and VHT fields.
+1. SET_REGDOM with the rules for the country.
+1. OPEN, mode 2, the AP's MAC. Keep the returned ctx_id.
+1. START_AP with the beacon template: Privacy bit 0, no RSN element, DS Parameter Set with the channel.
+1. Wait for SDIO_FLOWCON credits. On NEW_STATION (connect) and STA_LUT_INDEX (add), record the station. Answer a BA event of type ADDBA request with command BA (rejecting is simplest).
+1. Exchange data on channels 10 and 24. Send ARP and DHCP through TX_DATA as Linux does (**unverified** whether the data channel would do).
+
+WPA2-PSK AP, the differences:
+
+1. In START_AP's template set the Privacy bit and put an RSN element (CCMP pairwise and group, PSK AKM) in the tail.
+1. KEY add (group, index 1, cipher 4, the GTK), then KEY set default (index 1).
+1. On NEW_STATION and STA_LUT_INDEX for a station, run the 4-way handshake in the host: send EAPOL messages 1 and 3 through TX_DATA, read messages 2 and 4 from the data path (eapol bit set), and check message 2's RSN element against the one in NEW_STATION's IEs.
+1. After message 4: KEY add (pairwise, index 0, the station's MAC, cipher 4, the TK). From then on the firmware encrypts and decrypts that station's data.
+1. On NEW_STATION (disconnect) or STA_LUT_INDEX (delete): KEY delete for that station, and forget its LUT index.
