@@ -623,6 +623,29 @@ impl Wifi {
         Ok(())
     }
 
+    /// Runs the bring-up of docs/uwe5622-protocol.md section 11.4 up to an
+    /// interface: `SYNC_VERSION`, `DOWNLOAD_INI` with `ini`, `GET_INFO`, then
+    /// `SET_REGDOM` with `rules` for `country` if the firmware does 802.11d.
+    ///
+    /// # Errors
+    ///
+    /// See [`Wifi::command`] and [`Wifi::download_ini`].
+    pub fn bring_up(
+        &mut self,
+        ini: &wifi_ini::Ini,
+        country: [u8; 2],
+        rules: &[[u32; 7]],
+        mut on_other: impl FnMut(Message<'_>),
+    ) -> Result<Info, Error> {
+        self.sync_version(&mut on_other)?;
+        self.download_ini(ini, &mut on_other)?;
+        let info = self.get_info(&mut on_other)?;
+        if info.fw_std & 1 != 0 {
+            self.set_regdom(country, rules, &mut on_other)?;
+        }
+        Ok(info)
+    }
+
     /// Hands each received data frame to `on_frame` and every other Wi-Fi
     /// message (events, mostly) to `on_message`.
     ///

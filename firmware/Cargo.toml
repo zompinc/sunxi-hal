@@ -18,6 +18,8 @@ bt-hci          = { version = "0.11", default-features = false }
 bt-hci-serial   = "0.1"
 embassy-futures = "0.1"
 embassy-sync    = "0.8"
+# wifi-ip: the IP stack over the Wi-Fi access point.
+smoltcp         = { version = "0.14", default-features = false, features = ["medium-ethernet", "proto-ipv4", "socket-udp"] }
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so
