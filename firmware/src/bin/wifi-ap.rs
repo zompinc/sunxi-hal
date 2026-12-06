@@ -79,10 +79,11 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
     wifi.download_ini(&ini, &mut other)?;
     writeln!(
         log,
-        "DOWNLOAD_INI: sections of {}, {} and {} bytes accepted",
+        "DOWNLOAD_INI: sections of {}, {} and {} bytes sent, last status {}",
         ini.section1.len(),
         ini.section2.len(),
-        ini.section3().len()
+        ini.section3().len(),
+        wifi.last_status()
     )
     .ok();
 
@@ -116,28 +117,43 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
 
     if info.fw_std & 1 != 0 {
         wifi.set_regdom(*b"00", &[WORLD_2G], &mut other)?;
-        writeln!(log, "SET_REGDOM: world, 2.4 GHz").ok();
+        writeln!(
+            log,
+            "SET_REGDOM: world, 2.4 GHz, status {}",
+            wifi.last_status()
+        )
+        .ok();
     } else {
         writeln!(log, "SET_REGDOM skipped: no 802.11d").ok();
     }
 
     let ctx = wifi.open(mode::AP, info.mac, &mut other)?;
-    writeln!(log, "OPEN: AP interface, ctx {ctx}").ok();
+    writeln!(
+        log,
+        "OPEN: AP interface, ctx {ctx}, status {}",
+        wifi.last_status()
+    )
+    .ok();
 
     let mut template = [0u8; 128];
     let n = uwe5622_wifi::beacon(&mut template, info.mac, SSID, CHANNEL);
     wifi.start_ap(ctx, &template[..n], &mut other)?;
     writeln!(
         log,
-        "WIFI AP READY: open network sunxi-hal on channel {CHANNEL}"
+        "WIFI AP READY: open network sunxi-hal on channel {CHANNEL}, status {}",
+        wifi.last_status()
     )
     .ok();
+    serve(&mut wifi, log)
+}
 
+/// Logs what the firmware reports until a transfer fails.
+fn serve(wifi: &mut Wifi, log: &mut MemLog) -> Result<(), Error> {
     let mut last_beat = timer::now_us();
     let mut other_packets = 0u32;
     loop {
         watchdog::feed();
-        wifi.poll(&mut other, |_| other_packets += 1)?;
+        wifi.poll(|m| report(&mut MemLog::steal(), m), |_| other_packets += 1)?;
         let now = timer::now_us();
         if now - last_beat >= 30_000_000 {
             writeln!(

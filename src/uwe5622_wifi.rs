@@ -96,7 +96,7 @@ pub enum Error {
     TooLong,
     /// No reply to command `.0` within 3 s.
     NoReply(u8),
-    /// The reply to command `.0` has a non-zero status.
+    /// The reply to command `.0` has status `.1`, which means it failed.
     Status(u8, i8),
     /// The reply to command `.0` is shorter than expected.
     Short(u8),
@@ -174,6 +174,7 @@ pub struct Wifi {
     /// The last command's millisecond stamp, kept rising so each reply
     /// matches exactly one command.
     last_stamp: u32,
+    last_status: i8,
 }
 
 impl Wifi {
@@ -184,7 +185,15 @@ impl Wifi {
             card,
             rx: [0; RX_BUF],
             last_stamp: 0,
+            last_status: 0,
         }
+    }
+
+    /// The status byte of the last command's reply: 0 for success; see
+    /// docs/uwe5622-protocol.md section 11.2.3 for the others.
+    #[must_use]
+    pub fn last_status(&self) -> i8 {
+        self.last_status
     }
 
     /// The card, for AT commands and Bluetooth meanwhile.
@@ -215,12 +224,13 @@ impl Wifi {
     /// Sends command `id` for interface `ctx` with `payload` and waits up
     /// to 3 s for its reply, whose payload it copies into `reply` and
     /// returns with the reply's ctx. Other messages meanwhile go to
-    /// `on_other`.
+    /// `on_other`. Like Linux, it takes any reply as success; its status is
+    /// in [`Wifi::last_status`].
     ///
     /// # Errors
     ///
-    /// [`Error::NoReply`] if no reply came, [`Error::Status`] if its status
-    /// is not 0, [`Error::TooLong`], or a transfer failure.
+    /// [`Error::NoReply`] if no reply came, [`Error::TooLong`], or a
+    /// transfer failure.
     pub fn command<'r>(
         &mut self,
         ctx: u8,
@@ -268,9 +278,7 @@ impl Wifi {
                 }
             })?;
             if let Some((ctx, status, n)) = got {
-                if status != 0 {
-                    return Err(Error::Status(id, status));
-                }
+                self.last_status = status;
                 return Ok((ctx, &reply[..n]));
             }
             timer::delay_us(POLL_GAP_US);
@@ -323,8 +331,8 @@ impl Wifi {
     ///
     /// # Errors
     ///
-    /// See [`Wifi::command`]; a status of -9, -10 or -11 means the firmware
-    /// rejected the section's CRC, number or length.
+    /// See [`Wifi::command`], and [`Error::Status`] if the firmware rejected
+    /// a section's CRC, number or length (status -9, -10 or -11).
     pub fn download_ini(
         &mut self,
         ini: &wifi_ini::Ini,
@@ -349,6 +357,9 @@ impl Wifi {
                 &mut reply,
                 &mut on_other,
             )?;
+            if matches!(self.last_status, -11..=-9) {
+                return Err(Error::Status(command::DOWNLOAD_INI, self.last_status));
+            }
         }
         Ok(())
     }
