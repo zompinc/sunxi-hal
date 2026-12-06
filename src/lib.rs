@@ -27,4 +27,6 @@ pub mod timer;
 pub mod uart;
 pub mod uwe5622;
 pub mod uwe5622_bt;
+pub mod uwe5622_wifi;
 pub mod watchdog;
+pub mod wifi_ini;
