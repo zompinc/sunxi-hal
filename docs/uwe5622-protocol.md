@@ -1190,11 +1190,15 @@ For WPA2-PSK, hostapd's calls turn into these commands:
 
 Whether the firmware cares if the group key arrives before or after START_AP is **unverified**; hostapd installs it after.
 
+Observed on the board: the order above works. A bare-metal host that installs the group key right after START_AP, runs the handshake itself and installs the pairwise key after message 4 serves a Galaxy Tab over WPA2-PSK with CCMP (DHCP, then 400 pings at 5 per second, none lost). The tablet's association request IEs in NEW_STATION carry its RSN element, and message 2 repeats it byte for byte. With a wrong passphrase the MIC of message 2 does not check; after message 1 went out four times, DEL_STATION removed the station.
+
 #### 11.7.2 EAPOL and other special frames
 
 Linux sends EAPOL frames (EtherType 0x888E) not on the data channel but as a **command**, TX_DATA (72) on channel 8 (11.8.3), and waits for its reply. The same path carries WAPI (0x88B4), ARP, DHCP (IPv4 UDP source port 67 or 68; IPv6 546 or 547, with the UDP checksum computed by the host) and, in AP mode, IPv6 multicast. Whether the firmware also accepts these on the data channel is **unverified**.
 
 Received EAPOL frames come on the ordinary data path (11.9) as Ethernet frames, with the RX descriptor's eapol bit set.
+
+Observed on the board: EAPOL messages 1 and 3 sent through TX_DATA reach the station unencrypted before its pairwise key is installed, and messages 2 and 4 arrive on channel 24 as plain Ethernet frames with EtherType 0x888E.
 
 ### 11.8 Transmitting data
 

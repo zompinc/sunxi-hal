@@ -1,7 +1,7 @@
-//! IP over the UWE5622's Wi-Fi access point: starts the open network
-//! `sunxi-hal` as `wifi-ap` does, then runs smoltcp on it at 10.0.0.1 with
-//! a small DHCP server, so a phone that joins gets an address and can ping
-//! the board.
+//! IP over the UWE5622's Wi-Fi access point: starts the network `sunxi-hal`
+//! (WPA2-PSK with passphrase [`PASSPHRASE`], or open if that is `None`),
+//! then runs smoltcp on it at 10.0.0.1 with a small DHCP server, so a phone
+//! that joins gets an address and can ping the board.
 //!
 //! sunxi-run must put the firmware and the Wi-Fi `.ini` file in DRAM:
 //!
@@ -22,6 +22,7 @@ use smoltcp::socket::udp;
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, IpAddress, IpCidr, Ipv4Address};
 use sunxi_hal::uwe5622_wifi::{self, Error, MAX_FRAME, Message, Wifi, event, kind};
+use sunxi_hal::wpa2::{self, GroupKey, Handshake, Rng, Step};
 use sunxi_hal::{memlog::MemLog, timer, uwe5622, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
@@ -31,6 +32,12 @@ const FIRMWARE: usize = 0x4100_0000;
 const WIFI_INI: usize = 0x4120_0000;
 
 const SSID: &[u8] = b"sunxi-hal";
+/// The network's WPA2 passphrase; `None` for an open network.
+const PASSPHRASE: Option<&[u8]> = Some(b"sunxi-hal-wpa2");
+/// How long to wait for an answer before an EAPOL message goes again.
+const EAPOL_RETRY_US: u64 = 1_000_000;
+/// 802.11 reason code 15: 4-way handshake timeout.
+const REASON_HANDSHAKE: u16 = 15;
 const CHANNEL: u8 = 6;
 /// The board's address; stations get 10.0.0.2 and up.
 const AP_IP: Ipv4Address = Ipv4Address::new(10, 0, 0, 1);
@@ -56,9 +63,10 @@ fn main() -> ! {
 }
 
 fn run(log: &mut MemLog) -> Result<(), Error> {
-    let Some((mut wifi, ctx, mac)) = start(log)? else {
+    let Some((mut wifi, ctx, mac, mut security)) = start(log)? else {
         return Ok(());
     };
+    let events = core::cell::RefCell::new(Events::default());
     let mut queue = RxQueue::new();
     let mut device = Link {
         wifi: &mut wifi,
@@ -97,11 +105,14 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
             |f| {
                 received += 1;
                 trace("rx", f.frame, f.flags);
-                if !queue.push(f.frame) {
+                if f.frame.len() >= 14 && f.frame[12..14] == wpa2::ETHERTYPE_EAPOL.to_be_bytes() {
+                    events.borrow_mut().eapol(f.frame);
+                } else if !queue.push(f.frame) {
                     writeln!(MemLog::steal(), "RX queue full, frame dropped").ok();
                 }
             },
             |m| {
+                events.borrow_mut().note(&m);
                 report(&mut MemLog::steal(), m);
             },
             |p| {
@@ -117,6 +128,10 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
                 .ok();
             },
         )?;
+        if let Some(security) = security.as_mut() {
+            security.run(device.wifi, ctx, mac, &events.borrow(), log)?;
+        }
+        events.borrow_mut().clear();
         device.wifi.answer_addba(ctx, false)?;
         if device.wifi.last_status() != 0 {
             writeln!(log, "last command status {}", device.wifi.last_status()).ok();
@@ -153,9 +168,13 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
     }
 }
 
-/// Boots the chip and starts the AP; returns it with the AP's ctx and MAC,
-/// or `None` if the firmware did not boot.
-fn start(log: &mut MemLog) -> Result<Option<(Wifi, u8, [u8; 6])>, Error> {
+/// The AP, its ctx and MAC, and its WPA2 state if it has a passphrase.
+type Started = (Wifi, u8, [u8; 6], Option<Security>);
+
+/// Boots the chip and starts the AP, or `None` if the firmware did not
+/// boot.
+fn start(log: &mut MemLog) -> Result<Option<Started>, Error> {
+    let mut rng = Rng::new(&timer::ticks().to_le_bytes());
     let card = match uwe5622::boot(data(FIRMWARE), watchdog::feed) {
         Ok(card) => card,
         Err(e) => {
@@ -172,17 +191,277 @@ fn start(log: &mut MemLog) -> Result<Option<(Wifi, u8, [u8; 6])>, Error> {
     let ini = wifi_ini::parse(core::str::from_utf8(data(WIFI_INI)).unwrap_or(""));
     let info = wifi.bring_up(&ini, *b"00", &[WORLD_2G], |_| {})?;
     let ctx = wifi.open_ap(info.mac, |_| {})?;
-    let mut template = [0u8; 128];
-    let n = uwe5622_wifi::beacon(&mut template, info.mac, SSID, CHANNEL);
+    // The boot's length varies with the SDIO transfers: mix it in.
+    rng.mix(&info.mac);
+    rng.mix(&timer::ticks().to_le_bytes());
+    let security = PASSPHRASE.map(|passphrase| {
+        let started = timer::now_us();
+        let pmk = wpa2::pmk(passphrase, SSID, watchdog::feed);
+        writeln!(log, "PSK in {} ms", (timer::now_us() - started) / 1000).ok();
+        let mut key = [0u8; 16];
+        key.copy_from_slice(&rng.generate()[..16]);
+        Security {
+            pmk,
+            group: GroupKey { index: 1, key },
+            rng,
+            handshakes: [const { None }; STATIONS],
+        }
+    });
+    let rsn = security.as_ref().map(|_| &wpa2::RSN_ELEMENT[..]);
+    let mut template = [0u8; 192];
+    let n = uwe5622_wifi::beacon(&mut template, info.mac, SSID, CHANNEL, rsn);
     wifi.start_ap(ctx, &template[..n], |_| {})?;
+    if let Some(s) = &security {
+        // The group key after START_AP, as hostapd installs it
+        // (docs/uwe5622-protocol.md section 11.7.1).
+        wifi.add_key(ctx, s.group.index, None, &s.group.key)?;
+        wifi.set_default_key(ctx, s.group.index)?;
+    }
     let m = info.mac;
     writeln!(
         log,
-        "WIFI AP READY: open network sunxi-hal on channel {CHANNEL}, {AP_IP} at {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        "WIFI AP READY: {} network sunxi-hal on channel {CHANNEL}, {AP_IP} at {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        if security.is_some() { "WPA2" } else { "open" },
         m[0], m[1], m[2], m[3], m[4], m[5]
     )
     .ok();
-    Ok(Some((wifi, ctx, info.mac)))
+    Ok(Some((wifi, ctx, info.mac, security)))
+}
+
+/// How many stations can be in a handshake or hold keys at once.
+const STATIONS: usize = 8;
+
+/// A station's handshake, and when its next message is due.
+struct Pending {
+    handshake: Handshake,
+    due_us: u64,
+}
+
+/// The WPA2 side of the AP.
+struct Security {
+    pmk: [u8; 32],
+    group: GroupKey,
+    rng: Rng,
+    handshakes: [Option<Pending>; STATIONS],
+}
+
+impl Security {
+    /// Starts a handshake for each station that joined, ends those of
+    /// stations that left, answers EAPOL frames and sends messages again
+    /// when they are due.
+    fn run(
+        &mut self,
+        wifi: &mut Wifi,
+        ctx: u8,
+        aa: [u8; 6],
+        events: &Events,
+        log: &mut MemLog,
+    ) -> Result<(), Error> {
+        let now = timer::now_us();
+        let mut out = [0u8; wpa2::MAX_EAPOL];
+        for (joined, mac, ies) in events.stations() {
+            let slot = self
+                .handshakes
+                .iter_mut()
+                .find(|h| h.as_ref().is_some_and(|p| p.handshake.station() == mac));
+            if let Some(slot) = slot {
+                let had_keys = slot.as_ref().is_some_and(|p| p.handshake.done());
+                *slot = None;
+                if had_keys {
+                    wifi.delete_key(ctx, 0, Some(mac))?;
+                }
+            }
+            if !joined {
+                continue;
+            }
+            self.rng.mix(&now.to_le_bytes());
+            self.rng.mix(&mac);
+            let Some(handshake) = Handshake::new(aa, mac, ies, self.rng.generate()) else {
+                writeln!(log, "station {} offers no WPA2-PSK with CCMP", Mac(mac)).ok();
+                wifi.del_station(ctx, mac, REASON_HANDSHAKE)?;
+                continue;
+            };
+            let Some(free) = self.handshakes.iter_mut().find(|h| h.is_none()) else {
+                writeln!(log, "station {}: too many stations", Mac(mac)).ok();
+                wifi.del_station(ctx, mac, REASON_HANDSHAKE)?;
+                continue;
+            };
+            *free = Some(Pending {
+                handshake,
+                due_us: now,
+            });
+        }
+        for frame in events.eapol_frames() {
+            let Some(pending) = self
+                .handshakes
+                .iter_mut()
+                .flatten()
+                .find(|p| frame[6..12] == p.handshake.station())
+            else {
+                continue;
+            };
+            let step = pending
+                .handshake
+                .receive(frame, &self.pmk, &self.group, &mut out);
+            if matches!(step, Step::Send(_)) {
+                pending.due_us = now + EAPOL_RETRY_US;
+            }
+            let mac = pending.handshake.station();
+            self.act(wifi, ctx, mac, step, &out, log)?;
+        }
+        for i in 0..STATIONS {
+            let Some(pending) = self.handshakes[i].as_mut() else {
+                continue;
+            };
+            let mac = pending.handshake.station();
+            // Message 1 waits for the station's LUT index: without it the
+            // frame cannot be sent (docs/uwe5622-protocol.md 11.6.2).
+            if pending.handshake.done() || now < pending.due_us || wifi.station_lut(mac).is_none() {
+                continue;
+            }
+            pending.due_us = now + EAPOL_RETRY_US;
+            let step = pending.handshake.resend(&self.group, &mut out);
+            self.act(wifi, ctx, mac, step, &out, log)?;
+        }
+        Ok(())
+    }
+
+    /// Does what a handshake step asks.
+    fn act(
+        &mut self,
+        wifi: &mut Wifi,
+        ctx: u8,
+        mac: [u8; 6],
+        step: Step,
+        out: &[u8],
+        log: &mut MemLog,
+    ) -> Result<(), Error> {
+        match step {
+            Step::Nothing => {}
+            Step::Send(n) => {
+                if !wifi.send_frame(ctx, &out[..n])? {
+                    writeln!(log, "station {}: EAPOL not sent", Mac(mac)).ok();
+                }
+            }
+            Step::Install(tk) => {
+                wifi.add_key(ctx, 0, Some(mac), &tk)?;
+                writeln!(log, "station {} has its WPA2 keys", Mac(mac)).ok();
+            }
+            Step::Fail => {
+                writeln!(log, "station {}: WPA2 handshake failed", Mac(mac)).ok();
+                wifi.del_station(ctx, mac, REASON_HANDSHAKE)?;
+                self.handshakes.iter_mut().for_each(|h| {
+                    if h.as_ref().is_some_and(|p| p.handshake.station() == mac) {
+                        *h = None;
+                    }
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Station joins and leaves, and EAPOL frames, from one round of
+/// [`Wifi::receive`], for [`Security::run`] once the round is over.
+#[derive(Default)]
+struct Events {
+    /// Joined (true) or left, the station, its association IEs.
+    stations: heapless_list::List<(bool, [u8; 6], [u8; 128], usize), 4>,
+    eapol: heapless_list::List<([u8; wpa2::MAX_EAPOL], usize), 4>,
+}
+
+impl Events {
+    fn note(&mut self, m: &Message<'_>) {
+        let p = m.payload();
+        if m.kind != kind::EVENT || m.id != event::NEW_STATION || p.len() < 9 {
+            return;
+        }
+        let mut mac = [0u8; 6];
+        mac.copy_from_slice(&p[1..7]);
+        let len = usize::from(u16::from_le_bytes([p[7], p[8]]));
+        let ies = &p[9..p.len().min(9 + len)];
+        let mut copy = [0u8; 128];
+        let n = ies.len().min(copy.len());
+        copy[..n].copy_from_slice(&ies[..n]);
+        if !self.stations.push((p[0] == 1, mac, copy, n)) {
+            writeln!(MemLog::steal(), "station event dropped").ok();
+        }
+    }
+
+    fn eapol(&mut self, frame: &[u8]) {
+        let mut copy = [0u8; wpa2::MAX_EAPOL];
+        let n = frame.len().min(copy.len());
+        copy[..n].copy_from_slice(&frame[..n]);
+        if !self.eapol.push((copy, n)) {
+            writeln!(MemLog::steal(), "EAPOL frame dropped").ok();
+        }
+    }
+
+    fn stations(&self) -> impl Iterator<Item = (bool, [u8; 6], &[u8])> {
+        self.stations
+            .iter()
+            .map(|(joined, mac, ies, n)| (*joined, *mac, &ies[..*n]))
+    }
+
+    fn eapol_frames(&self) -> impl Iterator<Item = &[u8]> {
+        self.eapol.iter().map(|(frame, n)| &frame[..*n])
+    }
+
+    fn clear(&mut self) {
+        self.stations.clear();
+        self.eapol.clear();
+    }
+}
+
+/// A short fixed-capacity list, so this program needs no allocator.
+mod heapless_list {
+    pub struct List<T, const N: usize> {
+        items: [Option<T>; N],
+        len: usize,
+    }
+
+    impl<T, const N: usize> Default for List<T, N> {
+        fn default() -> Self {
+            Self {
+                items: [const { None }; N],
+                len: 0,
+            }
+        }
+    }
+
+    impl<T, const N: usize> List<T, N> {
+        pub fn push(&mut self, item: T) -> bool {
+            if self.len == N {
+                return false;
+            }
+            self.items[self.len] = Some(item);
+            self.len += 1;
+            true
+        }
+
+        pub fn iter(&self) -> impl Iterator<Item = &T> {
+            self.items[..self.len].iter().flatten()
+        }
+
+        pub fn clear(&mut self) {
+            self.items.iter_mut().for_each(|i| *i = None);
+            self.len = 0;
+        }
+    }
+}
+
+/// A MAC address as `aa:bb:cc:dd:ee:ff`.
+struct Mac([u8; 6]);
+
+impl core::fmt::Display for Mac {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let m = self.0;
+        write!(
+            f,
+            "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            m[0], m[1], m[2], m[3], m[4], m[5]
+        )
+    }
 }
 
 /// Received frames waiting for smoltcp.
