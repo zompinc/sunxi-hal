@@ -483,11 +483,26 @@ pub fn boot(firmware: &[u8], mut tick: impl FnMut()) -> Result<Sdio, BootError> 
 pub fn poll(
     card: &mut Sdio,
     buf: &mut [u8],
-    mut on_packet: impl FnMut(Packet<'_>),
+    on_packet: impl FnMut(Packet<'_>),
 ) -> Result<usize, sdio::Error> {
     if card.read_byte(0, CCCR_INT_PENDING)? & 0b10 == 0 {
         return Ok(0);
     }
+    drain(card, buf, on_packet)
+}
+
+/// Like [`poll`], but reads the FIFO without first checking that the chip
+/// flags data, as Linux's polling mode does (docs/uwe5622-protocol.md
+/// section 4.3). A read that finds nothing yields no packets.
+///
+/// # Errors
+///
+/// If a transfer fails.
+pub fn drain(
+    card: &mut Sdio,
+    buf: &mut [u8],
+    mut on_packet: impl FnMut(Packet<'_>),
+) -> Result<usize, sdio::Error> {
     let whole = buf.len() / usize::from(BLOCK_SIZE) * usize::from(BLOCK_SIZE);
     let mut size = RX_FIRST;
     let mut count = 0;

@@ -25,8 +25,12 @@ pub const HEADER_LEN: usize = 12;
 pub const MAX_COMMAND: usize = 1596;
 /// How long a command waits for its reply.
 const REPLY_TIMEOUT_US: u64 = 3_000_000;
-/// The receive buffer: a few blocks, enough for a full data message.
-const RX_BUF: usize = 8 * uwe5622::BLOCK_SIZE as usize;
+/// The receive buffer: 40 blocks. A burst of data can leave more pending
+/// than a few blocks hold, and a read cut short of what the chip has
+/// pending stalled reception on the board.
+const RX_BUF: usize = 40 * uwe5622::BLOCK_SIZE as usize;
+/// How often [`Wifi::poll`] reads the FIFO without being asked.
+const DRAIN_US: u64 = 100_000;
 /// The gap between polls of an idle chip (see the Bluetooth note in
 /// docs/uwe5622-protocol.md section 9).
 const POLL_GAP_US: u64 = 1_000;
@@ -184,6 +188,8 @@ pub const MAX_FRAME: usize = 1514;
 /// firmware's station table.
 struct Link {
     credits: [u32; 4],
+    /// The last ADDBA request not yet answered: TID and LUT index.
+    addba: Option<(u8, u8)>,
     stations: [Option<([u8; 6], u8)>; MAX_STATIONS],
 }
 
@@ -213,6 +219,9 @@ impl Link {
                 {
                     *free = Some((mac, lut));
                 }
+            }
+            (kind::EVENT, event::BA) if p.len() >= 3 && p[0] == 0 => {
+                self.addba = Some((p[1], p[2]));
             }
             (kind::RX_DATA, _) => {
                 for d in descriptors(m.bytes) {
@@ -308,19 +317,26 @@ pub struct Wifi {
     /// matches exactly one command.
     last_stamp: u32,
     last_status: i8,
+    last_drain: u64,
 }
 
 impl Wifi {
     /// Takes the card [`uwe5622::boot`] returned.
     #[must_use]
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "programs run from DRAM with megabytes of stack"
+    )]
     pub fn new(card: Sdio) -> Self {
         Self {
             card,
             rx: [0; RX_BUF],
             last_stamp: 0,
             last_status: 0,
+            last_drain: 0,
             link: Link {
                 credits: [0; 4],
+                addba: None,
                 stations: [None; MAX_STATIONS],
             },
         }
@@ -349,14 +365,27 @@ impl Wifi {
         mut on_message: impl FnMut(Message<'_>),
         mut on_other: impl FnMut(uwe5622::Packet<'_>),
     ) -> Result<(), Error> {
+        // Also read blindly now and then: on the board the chip once
+        // stopped flagging pending data after a burst, and reception
+        // stalled for good.
+        let now = timer::now_us();
+        let blind = now - self.last_drain >= DRAIN_US;
+        if blind {
+            self.last_drain = now;
+        }
         let Self { card, rx, link, .. } = self;
-        uwe5622::poll(card, rx, |packet| match message(packet) {
+        let handle = |packet: uwe5622::Packet<'_>| match message(packet) {
             Some(m) => {
                 link.note(&m);
                 on_message(m);
             }
             None => on_other(packet),
-        })?;
+        };
+        if blind {
+            uwe5622::drain(card, rx, handle)?;
+        } else {
+            uwe5622::poll(card, rx, handle)?;
+        }
         Ok(())
     }
 
@@ -647,7 +676,9 @@ impl Wifi {
     }
 
     /// Hands each received data frame to `on_frame` and every other Wi-Fi
-    /// message (events, mostly) to `on_message`.
+    /// message (events, mostly) to `on_message`. A data message with
+    /// several frames packed in it, or none that parse, also goes to
+    /// `on_message`, so a program can log it.
     ///
     /// # Errors
     ///
@@ -660,7 +691,14 @@ impl Wifi {
         self.poll(
             |m| {
                 if m.kind == kind::RX_DATA && m.channel == CHANNEL_DATA {
-                    frames(m.bytes).for_each(&mut on_frame);
+                    let mut n = 0;
+                    frames(m.bytes).for_each(|f| {
+                        n += 1;
+                        on_frame(f);
+                    });
+                    if n != 1 {
+                        on_message(m);
+                    }
                 } else {
                     on_message(m);
                 }
@@ -765,15 +803,17 @@ impl Wifi {
         Ok(true)
     }
 
-    /// Answers a Block Ack event (see docs/uwe5622-protocol.md section
-    /// 11.10): rejects an ADDBA request, so the host never has to reorder.
-    /// Other BA events need no answer.
+    /// Answers the last ADDBA request (see docs/uwe5622-protocol.md
+    /// section 11.10), if one is waiting: accepts or rejects it. It is
+    /// recorded even when it arrives while a command waits for its reply.
+    /// A host that accepts should reorder frames that arrive with the
+    /// `ba_session` flag.
     ///
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn answer_ba(&mut self, ctx: u8, payload: &[u8]) -> Result<(), Error> {
-        let [0, tid, lut, ..] = *payload else {
+    pub fn answer_addba(&mut self, ctx: u8, accept: bool) -> Result<(), Error> {
+        let Some((tid, lut)) = self.link.addba.take() else {
             return Ok(());
         };
         let Some(mac) = self.station_mac(lut) else {
@@ -783,6 +823,7 @@ impl Wifi {
         answer[0] = 1;
         answer[1] = tid;
         answer[2..8].copy_from_slice(&mac);
+        answer[8] = u8::from(accept);
         let mut reply = [0u8; 16];
         self.command(ctx, command::BA, &answer, &mut reply, |_| {})?;
         Ok(())

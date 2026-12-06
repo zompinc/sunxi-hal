@@ -89,27 +89,25 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
 
     let mut leases = [None::<[u8; 6]>; LEASES];
     let mut last_beat = timer::now_us();
-    let mut ba = None::<[u8; 4]>;
+    let mut received = 0u32;
     loop {
         watchdog::feed();
         let Link { wifi, queue, .. } = &mut device;
         wifi.receive(
             |f| {
+                received += 1;
+                trace("rx", f.frame, f.flags);
                 if !queue.push(f.frame) {
                     writeln!(MemLog::steal(), "RX queue full, frame dropped").ok();
                 }
             },
             |m| {
-                if m.kind == kind::EVENT && m.id == event::BA && m.payload().len() >= 4 {
-                    let mut p = [0u8; 4];
-                    p.copy_from_slice(&m.payload()[..4]);
-                    ba = Some(p);
-                }
                 report(&mut MemLog::steal(), m);
             },
         )?;
-        if let Some(p) = ba.take() {
-            device.wifi.answer_ba(ctx, &p)?;
+        device.wifi.answer_addba(ctx, false)?;
+        if device.wifi.last_status() != 0 {
+            writeln!(log, "last command status {}", device.wifi.last_status()).ok();
         }
 
         iface.poll(now(), &mut device, &mut sockets);
@@ -132,7 +130,7 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
             let c = device.wifi.credits();
             writeln!(
                 log,
-                "alive {} s, credits {c:?}, {} frames dropped",
+                "alive {} s, {received} frames received, credits {c:?}, {} frames dropped",
                 now_us / 1_000_000,
                 device.dropped
             )
@@ -286,6 +284,8 @@ impl phy::TxToken for Tx<'_> {
         let mut frame = [0u8; MAX_FRAME];
         let len = len.min(MAX_FRAME);
         let result = f(&mut frame[..len]);
+        let c = self.wifi.credits();
+        trace("tx", &frame[..len], c[0]);
         match self.wifi.send_frame(self.ctx, &frame[..len]) {
             Ok(true) => {}
             Ok(false) => *self.dropped += 1,
@@ -295,6 +295,39 @@ impl phy::TxToken for Tx<'_> {
             }
         }
         result
+    }
+}
+
+/// Logs an IPv4 or ARP frame's protocol and addresses, with `extra`
+/// (flags for received frames, color 0 credits for sent ones).
+fn trace(dir: &str, frame: &[u8], extra: u32) {
+    if frame.len() < 34 {
+        return;
+    }
+    let log = &mut MemLog::steal();
+    match u16::from_be_bytes([frame[12], frame[13]]) {
+        0x0806 => {
+            writeln!(log, "{dir} ARP op {} ({extra:#x})", frame[21]).ok();
+        }
+        0x0800 => {
+            let ip = &frame[14..];
+            writeln!(
+                log,
+                "{dir} IPv4 proto {} {}.{}.{}.{} -> {}.{}.{}.{}, {} bytes ({extra:#x})",
+                ip[9],
+                ip[12],
+                ip[13],
+                ip[14],
+                ip[15],
+                ip[16],
+                ip[17],
+                ip[18],
+                ip[19],
+                frame.len()
+            )
+            .ok();
+        }
+        _ => {}
     }
 }
 
@@ -397,7 +430,27 @@ fn report(log: &mut MemLog, m: Message<'_>) {
         (kind::EVENT, event::HANG_RECOVERY) => {
             writeln!(log, "firmware asks for hang recovery").ok();
         }
-        _ => {}
+        (kind::RX_DATA, _) => {
+            writeln!(
+                log,
+                "data message, {} bytes, {} packed: {:02x?}",
+                m.bytes.len(),
+                m.bytes.get(8).copied().unwrap_or(0),
+                &m.bytes[..m.bytes.len().min(32)]
+            )
+            .ok();
+        }
+        // Wi-Fi Display statistics every second, and the packet log.
+        (kind::EVENT, 0xF9) | (5, _) => {}
+        (k, id) => {
+            writeln!(
+                log,
+                "message on channel {} type {k} id {id:#04x}, {} bytes",
+                m.channel,
+                m.bytes.len()
+            )
+            .ok();
+        }
     }
 }
 
