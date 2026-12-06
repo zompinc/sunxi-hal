@@ -977,12 +977,14 @@ The values of the `rf_config` key, one byte each, as many as the line has (Armbi
 
 Request payload: TLVs, each LE16 type, LE16 length, value. Linux sends these two, in this order (10 bytes):
 
-| Type | Length | Value  | Meaning                                                                                                                                                                                                                                                                                                             |
-| ---- | ------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2    | 1      | 0 or 1 | "AP version": 1 tells the firmware the host is a debug build. Linux sends 1 unless built as a "user" variant. The source's comment on this TLV says it tells the firmware to "use more CP2 buffer"; what changes in the firmware is not stated (**unverified**), so a host should send 1 as this board's Linux does |
-| 1    | 1      | 1      | "4-byte alignment": tells the firmware the host puts a 3-byte pad before each TX data descriptor (11.8.1)                                                                                                                                                                                                           |
+| Type | Length | Value  | Meaning                                                                                                                                                                                                                                                                                                                           |
+| ---- | ------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2    | 1      | 0 or 1 | "AP version": 1 tells the firmware the host is a debug build. Linux sends 1 unless built as a "user" variant. The source's comment on this TLV says it tells the firmware to "use more CP2 buffer"; what changes in the firmware is not stated (**unverified**). Armbian's build on this board does not send it (observed, below) |
+| 1    | 1      | 1      | "4-byte alignment": tells the firmware the host puts a 3-byte pad before each TX data descriptor (11.8.1)                                                                                                                                                                                                                         |
 
 (Type 5, "credits via RX data", is sent only over USB.)
+
+Observed on the board (Armbian, kernel 6.18, traced at the SDIO layer): Linux sends a 6-byte payload, `01 00 01 00 01 00`: TLV type 1 with value 1, then one zero byte, and no type 2. A bare-metal host that sends exactly these bytes brings the AP up and passes data normally.
 
 Reply payload. Each part after offset 24 is read only if the reply is long enough:
 
@@ -1049,6 +1051,10 @@ The host sends it with ctx_id 0 in the common byte. The firmware assigns the int
 At most one station-or-AP interface, one P2P client-or-GO interface and one P2P device exist at once.
 
 CLOSE removes the interface: payload 1 byte, the mode. Linux ignores the reply.
+
+Observed on the board (Armbian, traced at the SDIO layer), the interface commands of an AP bring-up: OPEN mode 1 with the board's MAC (ctx 0), later OPEN mode 4, CLOSE with payload `01`, then OPEN mode 2 (ctx 1), all before SET_IE and START_AP. The station interface Linux creates at boot is therefore opened and closed before the AP interface exists.
+
+**A bare-metal host must do the same.** Observed with a bare-metal host: when it opens the AP directly (OPEN mode 2 as the first OPEN), commands and TX_DATA work indefinitely, but after some 10 - 35 data frames on channel 10 the firmware stops with "WCN Assert in nvic_fault.c line 238, exp=0 info=[Mpufault!]" on RX channel 14. With OPEN mode 1, CLOSE (payload `01`), then OPEN mode 2, and nothing else changed, 400 pings at 5 per second passed with no assert. Which firmware state the station interface sets up is not known. The mode 4 OPEN Linux also sends was not needed.
 
 MAC address Linux uses: the board's `addr_mgt` Wi-Fi address if one is set (on Armbian derived from the SoC chip ID in the same way as the Bluetooth address in section 8.10, but as a separate address), else the address from GET_INFO, else a built-in default. For an AP on the built-in default, Linux toggles bit 4 of byte 0 and sets bit 1 (locally administered).
 
@@ -1207,7 +1213,7 @@ Details of the pad and the length, as Linux builds the message (`txrx.c`, `wl_in
 1. The pad is 3 bytes because the host sent GET_INFO TLV type 1 with value 1 (11.4.3). Linux sends that TLV and the pad unconditionally (build option `OTT_UWE`); it records the firmware's TLV type 1 in the reply only for a log line and never checks it.
 1. Linux does not write the pad: it holds whatever was in the buffer before. The firmware therefore cannot depend on its value; zeros are as good as anything.
 1. Linux keeps the start of the message (the first pad byte) at a 4-byte aligned host address. If it is not, Linux moves the message up by 1 - 3 bytes and lengthens it by the same amount, which is where the slack comes from. On SDIO the alignment is a host DMA matter: the 4-byte bus header in front means the pad always starts on a 4-byte boundary within the transfer.
-1. The bus header's len is the message length: 14 + frame length, plus slack when there is any. The 0 - 3 bytes the bus layer adds to reach the next 4-byte boundary (section 4.2) are not counted in len. Whether the firmware accepts a len rounded up to a multiple of 4 is **unverified**; Linux never sends one except through slack.
+1. The bus header's len is the message length: 14 + frame length, plus slack when there is any. The 0 - 3 bytes the bus layer adds to reach the next 4-byte boundary (section 4.2) are not counted in len. Whether the firmware accepts a len rounded up to a multiple of 4 is **unverified**; Linux never sends one except through slack. Observed on the board: Linux's bus header for a ping reply (112-byte message) is `00 38 00 0a`, LE 0x0A003800, the exact length; each such message went in its own 840-byte CMD53 (argument 0x98004001: write, function 1, block mode, fixed address 0x20, 1 block).
 1. pkt_len never includes slack or bus padding.
 
 Several data messages can share one bus transfer (section 4.2), at most 100. Each must fit in 1672 bytes, which a 1514-byte Ethernet frame does. How Linux groups them is in 11.8.6.
@@ -1442,8 +1448,9 @@ Open AP. Every command waits for its reply; "ctx" is the ID OPEN returned.
 1. Boot the firmware (section 3).
 1. SYNC_VERSION with the host's table.
 1. DOWNLOAD_INI section 1, section 2, section 3.
-1. GET_INFO with TLVs type 2 and 1. Keep the MAC, fw_capa (check bit 3, AP SME), credit_capa and the HT and VHT fields.
+1. GET_INFO with payload `01 00 01 00 01 00` (TLV type 1, as observed from Linux on this board, 11.4.3). Keep the MAC, fw_capa (check bit 3, AP SME), credit_capa and the HT and VHT fields.
 1. SET_REGDOM with the rules for the country.
+1. OPEN, mode 1, the AP's MAC, then CLOSE that interface (payload `01`). Without this the firmware faults once data flows on channel 10 (11.4.5).
 1. OPEN, mode 2, the AP's MAC. Keep the returned ctx_id.
 1. START_AP with the beacon template: Privacy bit 0, no RSN element, DS Parameter Set with the channel.
 1. Wait for SDIO_FLOWCON credits. On NEW_STATION (connect) and STA_LUT_INDEX (add), record the station. Answer a BA event of type ADDBA request with command BA (rejecting is simplest).
