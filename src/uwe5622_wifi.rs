@@ -65,6 +65,8 @@ pub mod command {
     pub const DEL_STATION: u8 = 18;
     /// Extra elements for given frames.
     pub const SET_IE: u8 = 25;
+    /// Asks a station for a transmit Block Ack session.
+    pub const ADDBA_REQ: u8 = 40;
     /// Answers a Block Ack event.
     pub const BA: u8 = 68;
     /// Sends a special data frame (EAPOL, ARP, DHCP).
@@ -184,13 +186,25 @@ const TX_DESCRIPTOR: usize = 11;
 /// The longest Ethernet frame, without the FCS.
 pub const MAX_FRAME: usize = 1514;
 
+/// A joined station, from `STA_LUT_INDEX`.
+#[derive(Clone, Copy)]
+struct Station {
+    mac: [u8; 6],
+    lut: u8,
+    ht: bool,
+    /// Unicast frames sent on the data channel since the station was added.
+    sent: u32,
+    /// The TIDs a transmit Block Ack session was asked for, one bit each.
+    tx_ba: u8,
+}
+
 /// What the host learns from events and received data: TX credits and the
 /// firmware's station table.
 struct Link {
     credits: [u32; 4],
     /// The last ADDBA request not yet answered: TID and LUT index.
     addba: Option<(u8, u8)>,
-    stations: [Option<([u8; 6], u8)>; MAX_STATIONS],
+    stations: [Option<Station>; MAX_STATIONS],
 }
 
 impl Link {
@@ -209,24 +223,31 @@ impl Link {
                 let mut mac = [0u8; 6];
                 mac.copy_from_slice(&p[3..9]);
                 self.stations.iter_mut().for_each(|s| {
-                    if s.is_some_and(|(m, i)| m == mac || i == lut) {
+                    if s.is_some_and(|s| s.mac == mac || s.lut == lut) {
                         *s = None;
                     }
                 });
-                // 1 add, 2 update; 0 delete.
+                // 1 add, 2 update; 0 delete. Either restarts the count of
+                // frames sent (docs/uwe5622-protocol.md section 11.8.8).
                 if p[1] != 0
                     && let Some(free) = self.stations.iter_mut().find(|s| s.is_none())
                 {
-                    *free = Some((mac, lut));
+                    *free = Some(Station {
+                        mac,
+                        lut,
+                        ht: p.get(9) == Some(&1),
+                        sent: 0,
+                        tx_ba: 0,
+                    });
                 }
             }
             (kind::EVENT, event::BA) if p.len() >= 3 && p[0] == 0 => {
                 self.addba = Some((p[1], p[2]));
             }
-            (kind::RX_DATA, _) => {
-                for d in descriptors(m.bytes) {
-                    self.add_credits(&m.bytes[d + 24..d + 28]);
-                }
+            // Once per bus packet, from the first descriptor only, on any
+            // Wi-Fi channel (section 11.8.4).
+            (kind::RX_DATA, _) if m.bytes.len() >= RX_DESCRIPTOR => {
+                self.add_credits(&m.bytes[24..28]);
             }
             _ => {}
         }
@@ -319,6 +340,7 @@ pub struct Wifi {
     last_status: i8,
     last_drain: u64,
     data_channel: bool,
+    dialog_token: u8,
 }
 
 impl Wifi {
@@ -336,6 +358,7 @@ impl Wifi {
             last_status: 0,
             last_drain: 0,
             data_channel: false,
+            dialog_token: 0,
             link: Link {
                 credits: [0; 4],
                 addba: None,
@@ -543,8 +566,10 @@ impl Wifi {
     /// See [`Wifi::command`], or [`Error::Short`] if the reply lacks the
     /// MAC address and credit mode.
     pub fn get_info(&mut self, on_other: impl FnMut(Message<'_>)) -> Result<Info, Error> {
-        // TLV type 2 ("AP version") 0, then type 1 (4-byte alignment) 1.
-        let payload = [2, 0, 1, 0, 0, 1, 0, 1, 0, 1];
+        // TLV type 2 ("AP version") 1, as this board's Linux sends it (it
+        // asks the firmware for more buffer, docs/uwe5622-protocol.md
+        // section 11.4.3), then type 1 (4-byte alignment) 1.
+        let payload = [2, 0, 1, 0, 1, 1, 0, 1, 0, 1];
         let mut reply = [0u8; 256];
         let (_, b) = self.command(0, command::GET_INFO, &payload, &mut reply, on_other)?;
         if b.len() < 83 {
@@ -718,8 +743,8 @@ impl Wifi {
             .stations
             .iter()
             .flatten()
-            .find(|(m, _)| *m == mac)
-            .map(|&(_, lut)| lut)
+            .find(|s| s.mac == mac)
+            .map(|s| s.lut)
     }
 
     /// The address of the station with LUT index `lut`, if it is joined.
@@ -729,8 +754,8 @@ impl Wifi {
             .stations
             .iter()
             .flatten()
-            .find(|(_, i)| *i == lut)
-            .map(|&(mac, _)| mac)
+            .find(|s| s.lut == lut)
+            .map(|s| s.mac)
     }
 
     /// Sends frames other than the special ones on the data channel instead
@@ -769,13 +794,14 @@ impl Wifi {
         let lut = if group {
             GROUP_LUT
         } else {
+            // Indexes below 6 are the firmware's own (section 11.6.2).
             match self.station_lut(dest) {
-                Some(lut) => lut,
-                None => return Ok(false),
+                Some(lut) if lut >= 6 => lut,
+                _ => return Ok(false),
             }
         };
         // Group frames go at TID 1 (background), as Linux sends them.
-        let tid = u8::from(group);
+        let tid = if group { 1 } else { tid(frame) };
         if !self.data_channel || special(frame) {
             let mut payload = [0u8; 16 + MAX_FRAME];
             payload[..5].copy_from_slice(b"01234");
@@ -812,7 +838,44 @@ impl Wifi {
         // length.
         let len = (14 + frame.len()).next_multiple_of(4);
         uwe5622::send(&mut self.card, CHANNEL_DATA_TX, &message[..len])?;
+        if !group {
+            self.count_sent(ctx, lut, tid)?;
+        }
         Ok(true)
+    }
+
+    /// Counts a unicast data-channel frame to `lut` and, past 9 to an HT
+    /// station, asks once per TID for a transmit Block Ack session, as Linux
+    /// does (docs/uwe5622-protocol.md sections 11.8.8 and 11.10). A failed
+    /// attempt is not retried.
+    fn count_sent(&mut self, ctx: u8, lut: u8, tid: u8) -> Result<(), Error> {
+        let Some(station) = self
+            .link
+            .stations
+            .iter_mut()
+            .flatten()
+            .find(|s| s.lut == lut)
+        else {
+            return Ok(());
+        };
+        station.sent = station.sent.saturating_add(1);
+        let bit = 1 << (tid & 7);
+        if !station.ht || station.sent <= 9 || station.tx_ba & bit != 0 {
+            return Ok(());
+        }
+        station.tx_ba |= bit;
+        let mac = station.mac;
+        self.dialog_token = self.dialog_token.wrapping_add(1).max(1);
+        // Immediate policy, the TID, a 64-frame buffer; no A-MSDU.
+        let parameters: u16 = (1 << 1) | (u16::from(tid & 0xF) << 2) | (64 << 6);
+        let mut request = [0u8; 12];
+        request[0] = lut;
+        request[1..7].copy_from_slice(&mac);
+        request[7] = self.dialog_token;
+        request[8..10].copy_from_slice(&parameters.to_le_bytes());
+        let mut reply = [0u8; 16];
+        self.command(ctx, command::ADDBA_REQ, &request, &mut reply, |_| {})?;
+        Ok(())
     }
 
     /// Answers the last ADDBA request (see docs/uwe5622-protocol.md
@@ -880,6 +943,27 @@ fn descriptor(d: &mut [u8], kind: u8, ctx: u8, len: usize, tid: u8, lut: u8, col
     d[5] = tid & 0xF;
     d[6] = lut;
     d[7] = color & 0b11;
+}
+
+/// The TID for a unicast frame, from the top 3 bits of the IPv4 TOS byte or
+/// IPv6 traffic class as Linux maps them (docs/uwe5622-protocol.md section
+/// 11.8.2): best effort 0, background 1, video 4, voice 6.
+fn tid(frame: &[u8]) -> u8 {
+    let class = match u16::from_be_bytes([frame[12], frame[13]]) {
+        0x0800 => frame.get(15).copied().unwrap_or(0),
+        0x86DD => {
+            let a = frame.get(14).copied().unwrap_or(0);
+            let b = frame.get(15).copied().unwrap_or(0);
+            (a << 4) | (b >> 4)
+        }
+        _ => 0,
+    };
+    match class >> 5 {
+        1 | 2 => 1,
+        4 | 5 => 4,
+        6 | 7 => 6,
+        _ => 0,
+    }
 }
 
 /// True for the frames Linux sends as `TX_DATA` commands: ARP, EAPOL and
