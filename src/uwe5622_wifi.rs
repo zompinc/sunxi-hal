@@ -12,6 +12,8 @@ use crate::{timer, uwe5622, wifi_ini};
 
 /// The transmit channel for commands.
 const CHANNEL_COMMAND: u8 = 8;
+/// The transmit channel for data.
+const CHANNEL_DATA_TX: u8 = 10;
 /// The receive channels: replies and events, packet log, data.
 const CHANNEL_EVENT: u8 = 22;
 const CHANNEL_LOG: u8 = 23;
@@ -167,10 +169,141 @@ impl Info {
     }
 }
 
+/// The most stations the host keeps track of.
+const MAX_STATIONS: usize = 16;
+/// The LUT index of group (broadcast and multicast) frames from an AP.
+pub const GROUP_LUT: u8 = 4;
+/// Bytes in the RX descriptor in front of each received frame.
+const RX_DESCRIPTOR: usize = 28;
+/// Bytes in the TX descriptor.
+const TX_DESCRIPTOR: usize = 11;
+/// The longest Ethernet frame, without the FCS.
+pub const MAX_FRAME: usize = 1514;
+
+/// What the host learns from events and received data: TX credits and the
+/// firmware's station table.
+struct Link {
+    credits: [u32; 4],
+    stations: [Option<([u8; 6], u8)>; MAX_STATIONS],
+}
+
+impl Link {
+    fn note(&mut self, m: &Message<'_>) {
+        let p = m.payload();
+        match (m.kind, m.id) {
+            (kind::EVENT, event::SDIO_FLOWCON) if p.len() >= 4 => {
+                if p[..4] == [0; 4] {
+                    self.credits = [0; 4];
+                } else {
+                    self.add_credits(&p[..4]);
+                }
+            }
+            (kind::EVENT, event::STA_LUT_INDEX) if p.len() >= 9 => {
+                let lut = p[2];
+                let mut mac = [0u8; 6];
+                mac.copy_from_slice(&p[3..9]);
+                self.stations.iter_mut().for_each(|s| {
+                    if s.is_some_and(|(m, i)| m == mac || i == lut) {
+                        *s = None;
+                    }
+                });
+                // 1 add, 2 update; 0 delete.
+                if p[1] != 0
+                    && let Some(free) = self.stations.iter_mut().find(|s| s.is_none())
+                {
+                    *free = Some((mac, lut));
+                }
+            }
+            (kind::RX_DATA, _) => {
+                for d in descriptors(m.bytes) {
+                    self.add_credits(&m.bytes[d + 24..d + 28]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add_credits(&mut self, added: &[u8]) {
+        for (count, &n) in self.credits.iter_mut().zip(added) {
+            *count += u32::from(n);
+        }
+    }
+}
+
+/// A frame received on the data channel, as 802.3 Ethernet.
+#[derive(Clone, Copy, Debug)]
+pub struct RxFrame<'a> {
+    /// The interface it arrived on.
+    pub ctx: u8,
+    /// The sender's LUT index, if the firmware gave one.
+    pub lut: Option<u8>,
+    /// The flag word at RX descriptor offset 12 (see
+    /// docs/uwe5622-protocol.md section 11.9).
+    pub flags: u32,
+    /// The Ethernet frame: destination, source, `EtherType`, payload.
+    pub frame: &'a [u8],
+}
+
+impl RxFrame<'_> {
+    /// True if the frame is EAPOL.
+    #[must_use]
+    pub fn eapol(&self) -> bool {
+        self.flags & (1 << 6) != 0
+    }
+
+    /// True if the frame is unicast from one station of this AP to
+    /// another, for the host to relay.
+    #[must_use]
+    pub fn station_to_station(&self) -> bool {
+        self.flags & (1 << 5) != 0
+    }
+}
+
+/// Where each frame's RX descriptor starts in a data message.
+fn descriptors(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let count = bytes.get(8).map_or(1, |&n| usize::from(n).max(1));
+    let mut at = 0;
+    (0..count).map_while(move |_| {
+        let d = at;
+        if d + RX_DESCRIPTOR > bytes.len() {
+            return None;
+        }
+        let w0 = u32::from_le_bytes([bytes[d], bytes[d + 1], bytes[d + 2], bytes[d + 3]]);
+        let offset = ((w0 >> 8) & 0xFF) as usize;
+        let len = (w0 >> 16) as usize;
+        if d + offset + len > bytes.len() {
+            return None;
+        }
+        // The stride the spec gives for packed frames (section 11.9,
+        // unverified).
+        at = d + (offset + len + RX_DESCRIPTOR).next_multiple_of(8);
+        Some(d)
+    })
+}
+
+/// The frames in a data message.
+fn frames(bytes: &[u8]) -> impl Iterator<Item = RxFrame<'_>> + '_ {
+    descriptors(bytes).map(move |d| {
+        let b = &bytes[d..];
+        let w0 = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        let offset = ((w0 >> 8) & 0xFF) as usize;
+        let len = (w0 >> 16) as usize;
+        let w10 = u16::from_le_bytes([b[10], b[11]]);
+        let lut = (w10 & (1 << 10) != 0).then_some(((w10 >> 11) & 0x1F) as u8);
+        RxFrame {
+            ctx: ((w0 >> 4) & 0xF) as u8,
+            lut,
+            flags: u32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+            frame: &b[offset..offset + len],
+        }
+    })
+}
+
 /// The Wi-Fi side of a booted UWE5622.
 pub struct Wifi {
     card: Sdio,
     rx: [u8; RX_BUF],
+    link: Link,
     /// The last command's millisecond stamp, kept rising so each reply
     /// matches exactly one command.
     last_stamp: u32,
@@ -186,6 +319,10 @@ impl Wifi {
             rx: [0; RX_BUF],
             last_stamp: 0,
             last_status: 0,
+            link: Link {
+                credits: [0; 4],
+                stations: [None; MAX_STATIONS],
+            },
         }
     }
 
@@ -212,11 +349,13 @@ impl Wifi {
         mut on_message: impl FnMut(Message<'_>),
         mut on_other: impl FnMut(uwe5622::Packet<'_>),
     ) -> Result<(), Error> {
-        uwe5622::poll(&mut self.card, &mut self.rx, |packet| {
-            match message(packet) {
-                Some(m) => on_message(m),
-                None => on_other(packet),
+        let Self { card, rx, link, .. } = self;
+        uwe5622::poll(card, rx, |packet| match message(packet) {
+            Some(m) => {
+                link.note(&m);
+                on_message(m);
             }
+            None => on_other(packet),
         })?;
         Ok(())
     }
@@ -260,10 +399,12 @@ impl Wifi {
         let start = timer::now_us();
         let mut got: Option<(u8, i8, usize)> = None;
         while timer::now_us() - start < REPLY_TIMEOUT_US {
-            uwe5622::poll(&mut self.card, &mut self.rx, |packet| {
+            let Self { card, rx, link, .. } = &mut *self;
+            uwe5622::poll(card, rx, |packet| {
                 let Some(m) = message(packet) else {
                     return;
                 };
+                link.note(&m);
                 let matches = m.kind == kind::COMMAND
                     && m.id == id
                     && m.bytes.len() >= HEADER_LEN
@@ -482,6 +623,148 @@ impl Wifi {
         Ok(())
     }
 
+    /// Hands each received data frame to `on_frame` and every other Wi-Fi
+    /// message (events, mostly) to `on_message`.
+    ///
+    /// # Errors
+    ///
+    /// If a transfer fails.
+    pub fn receive(
+        &mut self,
+        mut on_frame: impl FnMut(RxFrame<'_>),
+        mut on_message: impl FnMut(Message<'_>),
+    ) -> Result<(), Error> {
+        self.poll(
+            |m| {
+                if m.kind == kind::RX_DATA && m.channel == CHANNEL_DATA {
+                    frames(m.bytes).for_each(&mut on_frame);
+                } else {
+                    on_message(m);
+                }
+            },
+            |_| {},
+        )
+    }
+
+    /// The LUT index of the station with address `mac`, if it is joined.
+    #[must_use]
+    pub fn station_lut(&self, mac: [u8; 6]) -> Option<u8> {
+        self.link
+            .stations
+            .iter()
+            .flatten()
+            .find(|(m, _)| *m == mac)
+            .map(|&(_, lut)| lut)
+    }
+
+    /// The address of the station with LUT index `lut`, if it is joined.
+    #[must_use]
+    pub fn station_mac(&self, lut: u8) -> Option<[u8; 6]> {
+        self.link
+            .stations
+            .iter()
+            .flatten()
+            .find(|(_, i)| *i == lut)
+            .map(|&(mac, _)| mac)
+    }
+
+    /// TX credits left in each color.
+    #[must_use]
+    pub fn credits(&self) -> [u32; 4] {
+        self.link.credits
+    }
+
+    /// Sends Ethernet `frame` on interface `ctx`: as a `TX_DATA` command if
+    /// it is ARP, EAPOL or DHCP (as Linux does), else on the data channel,
+    /// spending a credit. The destination's LUT index comes from the
+    /// station table, or [`GROUP_LUT`] for a group address.
+    ///
+    /// Returns false, sending nothing, if the destination is not a joined
+    /// station or no credit is left.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TooLong`] for a frame above [`MAX_FRAME`], or a transfer
+    /// failure.
+    pub fn send_frame(&mut self, ctx: u8, frame: &[u8]) -> Result<bool, Error> {
+        if frame.len() < 14 || frame.len() > MAX_FRAME {
+            return Err(Error::TooLong);
+        }
+        let mut dest = [0u8; 6];
+        dest.copy_from_slice(&frame[..6]);
+        let group = dest[0] & 1 != 0;
+        let lut = if group {
+            GROUP_LUT
+        } else {
+            match self.station_lut(dest) {
+                Some(lut) => lut,
+                None => return Ok(false),
+            }
+        };
+        // Group frames go at TID 1 (background), as Linux sends them.
+        let tid = u8::from(group);
+        if special(frame) {
+            let mut payload = [0u8; 16 + MAX_FRAME];
+            payload[..5].copy_from_slice(b"01234");
+            descriptor(&mut payload[5..16], 0, ctx, frame.len(), tid, lut, 0);
+            payload[16..16 + frame.len()].copy_from_slice(frame);
+            let mut reply = [0u8; 16];
+            self.command(
+                ctx,
+                command::TX_DATA,
+                &payload[..16 + frame.len()],
+                &mut reply,
+                |_| {},
+            )?;
+            return Ok(true);
+        }
+        let Some(color) = self.link.credits.iter().position(|&c| c > 0) else {
+            return Ok(false);
+        };
+        self.link.credits[color] -= 1;
+        let mut message = [0u8; 3 + TX_DESCRIPTOR + MAX_FRAME];
+        #[expect(clippy::cast_possible_truncation, reason = "a color is 0 - 3")]
+        descriptor(
+            &mut message[3..14],
+            2,
+            ctx,
+            frame.len(),
+            tid,
+            lut,
+            color as u8,
+        );
+        message[14..14 + frame.len()].copy_from_slice(frame);
+        uwe5622::send(
+            &mut self.card,
+            CHANNEL_DATA_TX,
+            &message[..14 + frame.len()],
+        )?;
+        Ok(true)
+    }
+
+    /// Answers a Block Ack event (see docs/uwe5622-protocol.md section
+    /// 11.10): rejects an ADDBA request, so the host never has to reorder.
+    /// Other BA events need no answer.
+    ///
+    /// # Errors
+    ///
+    /// See [`Wifi::command`].
+    pub fn answer_ba(&mut self, ctx: u8, payload: &[u8]) -> Result<(), Error> {
+        let [0, tid, lut, ..] = *payload else {
+            return Ok(());
+        };
+        let Some(mac) = self.station_mac(lut) else {
+            return Ok(());
+        };
+        let mut answer = [0u8; 9];
+        answer[0] = 1;
+        answer[1] = tid;
+        answer[2..8].copy_from_slice(&mac);
+        let mut reply = [0u8; 16];
+        self.command(ctx, command::BA, &answer, &mut reply, |_| {})?;
+        Ok(())
+    }
+
     fn stamp(&mut self) -> u32 {
         // The low 32 bits of the millisecond time, as Linux sends it; kept
         // rising so two commands in one millisecond still differ.
@@ -506,6 +789,39 @@ fn message(packet: uwe5622::Packet<'_>) -> Option<Message<'_>> {
         id: bytes.get(1).copied().unwrap_or(0),
         bytes,
     })
+}
+
+/// Fills an 11-byte TX descriptor.
+fn descriptor(d: &mut [u8], kind: u8, ctx: u8, len: usize, tid: u8, lut: u8, color: u8) {
+    d.fill(0);
+    d[0] = (ctx << 5) | kind;
+    #[expect(clippy::cast_possible_truncation, reason = "11 fits")]
+    {
+        d[1] = TX_DESCRIPTOR as u8;
+    }
+    #[expect(clippy::cast_possible_truncation, reason = "at most MAX_FRAME")]
+    d[3..5].copy_from_slice(&(len as u16).to_le_bytes());
+    d[5] = tid & 0xF;
+    d[6] = lut;
+    d[7] = color & 0b11;
+}
+
+/// True for the frames Linux sends as `TX_DATA` commands: ARP, EAPOL and
+/// DHCP over IPv4.
+fn special(frame: &[u8]) -> bool {
+    match u16::from_be_bytes([frame[12], frame[13]]) {
+        0x0806 | 0x888E => true,
+        0x0800 => {
+            let ip = &frame[14..];
+            let header = usize::from(ip.first().map_or(0, |b| b & 0xF)) * 4;
+            if header < 20 || ip.len() < header + 4 || ip[9] != 17 {
+                return false;
+            }
+            let port = |at: usize| u16::from_be_bytes([ip[header + at], ip[header + at + 1]]);
+            matches!(port(0), 67 | 68) || matches!(port(2), 67 | 68)
+        }
+        _ => false,
+    }
 }
 
 /// Builds an open AP's beacon template for `START_AP`: SSID `ssid` (visible),
