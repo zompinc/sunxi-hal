@@ -1,7 +1,9 @@
 //! IP over the UWE5622's Wi-Fi access point: starts the network `sunxi-hal`
 //! (WPA2-PSK with passphrase [`PASSPHRASE`], or open if that is `None`),
 //! then runs smoltcp on it at 10.0.0.1 with a small DHCP server, so a phone
-//! that joins gets an address and can ping the board.
+//! that joins gets an address and can ping the board. For throughput tests,
+//! TCP port 5001 takes and discards whatever a client sends, and port 5002
+//! sends to a client as fast as it can; the board logs the rates.
 //!
 //! sunxi-run must put the firmware and the Wi-Fi `.ini` file in DRAM:
 //!
@@ -18,7 +20,7 @@ use core::fmt::Write;
 use core::slice;
 use smoltcp::iface::{Config, Interface, SocketSet, SocketStorage};
 use smoltcp::phy::{self, DeviceCapabilities, Medium};
-use smoltcp::socket::udp;
+use smoltcp::socket::{tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, IpAddress, IpCidr, Ipv4Address};
 use sunxi_hal::uwe5622_wifi::{self, Error, MAX_FRAME, Message, Wifi, event, kind};
@@ -44,6 +46,13 @@ const AP_IP: Ipv4Address = Ipv4Address::new(10, 0, 0, 1);
 /// How many stations get an address.
 const LEASES: usize = 8;
 const LEASE_SECONDS: u32 = 3600;
+/// The throughput test ports: a sink that discards, a source that sends.
+const SINK_PORT: u16 = 5001;
+const SOURCE_PORT: u16 = 5002;
+/// Each test socket's buffer in the direction that carries the data.
+const TCP_BUF: usize = 65_535;
+/// How often a running test logs its rate.
+const RATE_REPORT_US: u64 = 5_000_000;
 
 /// Linux's world domain for 2.4 GHz: channels 1 - 13 at 40 MHz, 6 dBi,
 /// 20 dBm.
@@ -62,6 +71,10 @@ fn main() -> ! {
     }
 }
 
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "programs run from DRAM with megabytes of stack"
+)]
 fn run(log: &mut MemLog) -> Result<(), Error> {
     let Some((mut wifi, ctx, mac, mut security)) = start(log)? else {
         return Ok(());
@@ -91,15 +104,33 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
         udp::PacketBuffer::new(&mut tx_meta[..], &mut tx_data[..]),
     );
     dhcp_socket.bind(67).ok();
-    let mut storage = [SocketStorage::EMPTY; 1];
+    let mut sink_rx = [0u8; TCP_BUF];
+    let mut sink_tx = [0u8; 256];
+    let mut source_rx = [0u8; 256];
+    let mut source_tx = [0u8; TCP_BUF];
+    let mut storage = [SocketStorage::EMPTY; 3];
     let mut sockets = SocketSet::new(&mut storage[..]);
     let dhcp = sockets.add(dhcp_socket);
+    let sink = sockets.add(tcp::Socket::new(
+        tcp::SocketBuffer::new(&mut sink_rx[..]),
+        tcp::SocketBuffer::new(&mut sink_tx[..]),
+    ));
+    let source = sockets.add(tcp::Socket::new(
+        tcp::SocketBuffer::new(&mut source_rx[..]),
+        tcp::SocketBuffer::new(&mut source_tx[..]),
+    ));
+    let mut sink_rate = Rate::new("sink");
+    let mut source_rate = Rate::new("source");
 
     let mut leases = [None::<[u8; 6]>; LEASES];
     let mut last_beat = timer::now_us();
     let mut received = 0u32;
+    let mut rx_full = 0u32;
+    let mut stats = LoopStats::default();
     loop {
         watchdog::feed();
+        let pass_start = timer::now_us();
+        let before = received;
         let Link { wifi, queue, .. } = &mut device;
         wifi.receive(
             |f| {
@@ -108,25 +139,14 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
                 if f.frame.len() >= 14 && f.frame[12..14] == wpa2::ETHERTYPE_EAPOL.to_be_bytes() {
                     events.borrow_mut().eapol(f.frame);
                 } else if !queue.push(f.frame) {
-                    writeln!(MemLog::steal(), "RX queue full, frame dropped").ok();
+                    rx_full += 1;
                 }
             },
             |m| {
                 events.borrow_mut().note(&m);
                 report(&mut MemLog::steal(), m);
             },
-            |p| {
-                // Firmware assert text, mostly; the ARM log is off.
-                let text = core::str::from_utf8(p.payload).unwrap_or("(not text)");
-                writeln!(
-                    MemLog::steal(),
-                    "channel {} packet, {} bytes: {}",
-                    p.channel,
-                    p.payload.len(),
-                    text.trim_end_matches('\0')
-                )
-                .ok();
-            },
+            log_packet,
         )?;
         if let Some(security) = security.as_mut() {
             security.run(device.wifi, ctx, mac, &events.borrow(), log)?;
@@ -137,34 +157,28 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
             writeln!(log, "last command status {}", device.wifi.last_status()).ok();
         }
 
+        let received_us = timer::now_us();
         iface.poll(now(), &mut device, &mut sockets);
 
-        let socket = sockets.get_mut::<udp::Socket>(dhcp);
-        let mut request = [0u8; 576];
-        while let Ok((len, _)) = socket.recv_slice(&mut request) {
-            let mut answer = [0u8; 300];
-            if let Some((n, kind, ip)) = dhcp_answer(&request[..len], &mut leases, &mut answer) {
-                writeln!(log, "DHCP {kind} {ip}").ok();
-                socket
-                    .send_slice(&answer[..n], (Ipv4Address::BROADCAST, 68))
-                    .ok();
-            }
-        }
+        serve_dhcp(sockets.get_mut::<udp::Socket>(dhcp), &mut leases, log);
+        serve_sink(sockets.get_mut::<tcp::Socket>(sink), &mut sink_rate, log);
+        serve_source(
+            sockets.get_mut::<tcp::Socket>(source),
+            &mut source_rate,
+            log,
+        );
         iface.poll(now(), &mut device, &mut sockets);
 
         let now_us = timer::now_us();
+        stats.add(received_us - pass_start, now_us - received_us, now_us, log);
         if now_us - last_beat >= 30_000_000 {
-            let c = device.wifi.credits();
-            writeln!(
-                log,
-                "alive {} s, {received} frames received, credits {c:?}, {} frames dropped",
-                now_us / 1_000_000,
-                device.dropped
-            )
-            .ok();
+            heartbeat(device.wifi, now_us, received, rx_full, device.dropped, log);
             last_beat = now_us;
         }
-        timer::delay_us(1_000);
+        // Rest only when nothing arrived and nothing is being sent.
+        if received == before && !source_rate.active {
+            timer::delay_us(1_000);
+        }
     }
 }
 
@@ -464,19 +478,235 @@ impl core::fmt::Display for Mac {
     }
 }
 
+/// Logs a packet on a channel that is not Wi-Fi's: firmware assert text,
+/// mostly, as the ARM log is off.
+fn log_packet(p: uwe5622::Packet<'_>) {
+    let text = core::str::from_utf8(p.payload).unwrap_or("(not text)");
+    writeln!(
+        MemLog::steal(),
+        "channel {} packet, {} bytes: {}",
+        p.channel,
+        p.payload.len(),
+        text.trim_end_matches('\0')
+    )
+    .ok();
+}
+
+/// Answers the DHCP requests waiting on `socket`.
+fn serve_dhcp(
+    socket: &mut udp::Socket<'_>,
+    leases: &mut [Option<[u8; 6]>; LEASES],
+    log: &mut MemLog,
+) {
+    let mut request = [0u8; 576];
+    while let Ok((len, _)) = socket.recv_slice(&mut request) {
+        let mut answer = [0u8; 300];
+        if let Some((n, kind, ip)) = dhcp_answer(&request[..len], leases, &mut answer) {
+            writeln!(log, "DHCP {kind} {ip}").ok();
+            socket
+                .send_slice(&answer[..n], (Ipv4Address::BROADCAST, 68))
+                .ok();
+        }
+    }
+}
+
+/// Takes and discards what a client sends on [`SINK_PORT`].
+fn serve_sink(socket: &mut tcp::Socket<'_>, rate: &mut Rate, log: &mut MemLog) {
+    if !socket.is_open() {
+        socket.listen(SINK_PORT).ok();
+    }
+    while let Ok(n) = socket.recv(|data| (data.len(), data.len())) {
+        if n == 0 {
+            break;
+        }
+        rate.add(n, log);
+    }
+    if socket.state() == tcp::State::CloseWait {
+        socket.close();
+        rate.end(log);
+    }
+}
+
+/// Sends to a client on [`SOURCE_PORT`] as fast as it can, until the
+/// client closes.
+fn serve_source(socket: &mut tcp::Socket<'_>, rate: &mut Rate, log: &mut MemLog) {
+    if !socket.is_open() {
+        socket.listen(SOURCE_PORT).ok();
+    }
+    if socket.state() == tcp::State::CloseWait {
+        socket.abort();
+        rate.end(log);
+        return;
+    }
+    if socket.may_send()
+        && let Ok(n) = socket.send(|space| {
+            space.fill(0x55);
+            (space.len(), space.len())
+        })
+        && n > 0
+    {
+        rate.add(n, log);
+    }
+}
+
+/// Logs that the program runs, with its frame counts and credits.
+fn heartbeat(
+    wifi: &Wifi,
+    now_us: u64,
+    received: u32,
+    rx_full: u32,
+    not_sent: u32,
+    log: &mut MemLog,
+) {
+    let c = wifi.credits();
+    writeln!(
+        log,
+        "alive {} s, {received} frames received, {rx_full} lost to a full queue, credits {c:?}, {not_sent} frames not sent",
+        now_us / 1_000_000,
+    )
+    .ok();
+}
+
+/// How long the main loop's passes take, logged every
+/// [`RATE_REPORT_US`] while frames flow.
+#[derive(Default)]
+struct LoopStats {
+    passes: u32,
+    receive_max_us: u64,
+    poll_max_us: u64,
+    total_us: u64,
+    since_us: u64,
+}
+
+impl LoopStats {
+    /// Counts a pass that spent `receive_us` reading the chip and
+    /// `poll_us` in smoltcp and the sockets.
+    fn add(&mut self, receive_us: u64, poll_us: u64, now_us: u64, log: &mut MemLog) {
+        self.passes += 1;
+        self.receive_max_us = self.receive_max_us.max(receive_us);
+        self.poll_max_us = self.poll_max_us.max(poll_us);
+        self.total_us += receive_us + poll_us;
+        if now_us - self.since_us < RATE_REPORT_US {
+            return;
+        }
+        if self.total_us > self.passes.into() {
+            writeln!(
+                log,
+                "loop: {} passes, busy {} ms, longest receive {} us, longest poll {} us",
+                self.passes,
+                self.total_us / 1000,
+                self.receive_max_us,
+                self.poll_max_us
+            )
+            .ok();
+        }
+        *self = Self {
+            since_us: now_us,
+            ..Self::default()
+        };
+    }
+}
+
+/// Bytes moved by one throughput test, and its rate.
+struct Rate {
+    name: &'static str,
+    active: bool,
+    bytes: u64,
+    start_us: u64,
+    report_us: u64,
+    report_bytes: u64,
+}
+
+impl Rate {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            active: false,
+            bytes: 0,
+            start_us: 0,
+            report_us: 0,
+            report_bytes: 0,
+        }
+    }
+
+    /// Counts `n` bytes; every [`RATE_REPORT_US`] logs the rate since the
+    /// last report.
+    fn add(&mut self, n: usize, log: &mut MemLog) {
+        let now = timer::now_us();
+        if !self.active {
+            *self = Self {
+                active: true,
+                start_us: now,
+                report_us: now,
+                ..Self::new(self.name)
+            };
+        }
+        self.bytes += n as u64;
+        if now - self.report_us >= RATE_REPORT_US {
+            writeln!(
+                log,
+                "{}: {} over the last {} s",
+                self.name,
+                Mbps(self.bytes - self.report_bytes, now - self.report_us),
+                (now - self.report_us) / 1_000_000
+            )
+            .ok();
+            self.report_us = now;
+            self.report_bytes = self.bytes;
+        }
+    }
+
+    /// Logs the whole test's total and rate.
+    fn end(&mut self, log: &mut MemLog) {
+        if !self.active {
+            return;
+        }
+        let us = timer::now_us() - self.start_us;
+        writeln!(
+            log,
+            "{} done: {} bytes in {} ms, {}",
+            self.name,
+            self.bytes,
+            us / 1000,
+            Mbps(self.bytes, us)
+        )
+        .ok();
+        self.active = false;
+    }
+}
+
+/// `bytes` over `us` microseconds, shown in Mbit/s with one decimal.
+struct Mbps(u64, u64);
+
+impl core::fmt::Display for Mbps {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Bits per millisecond are kbit/s.
+        let kbps = self.0 * 8 * 1000 / self.1.max(1);
+        write!(f, "{}.{} Mbit/s", kbps / 1000, kbps % 1000 / 100)
+    }
+}
+
+/// How many received frames wait for smoltcp: a FIFO read brings up to
+/// about 13, and the chip may have several reads pending.
+const RX_QUEUE: usize = 64;
+
 /// Received frames waiting for smoltcp.
 struct RxQueue {
-    frames: [[u8; MAX_FRAME]; 8],
-    lens: [usize; 8],
+    frames: [[u8; MAX_FRAME]; RX_QUEUE],
+    lens: [usize; RX_QUEUE],
     head: usize,
     count: usize,
 }
 
 impl RxQueue {
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "programs run from DRAM with megabytes of stack"
+    )]
     fn new() -> Self {
         Self {
-            frames: [[0; MAX_FRAME]; 8],
-            lens: [0; 8],
+            frames: [[0; MAX_FRAME]; RX_QUEUE],
+            lens: [0; RX_QUEUE],
             head: 0,
             count: 0,
         }
