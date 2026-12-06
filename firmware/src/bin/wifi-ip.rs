@@ -171,7 +171,7 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
 
         let now_us = timer::now_us();
         stats.add(received_us - pass_start, now_us - received_us, now_us, log);
-        if now_us - last_beat >= 30_000_000 {
+        if now_us - last_beat >= 10_000_000 {
             heartbeat(device.wifi, now_us, received, rx_full, device.dropped, log);
             last_beat = now_us;
         }
@@ -779,6 +779,12 @@ impl phy::Device for Link<'_> {
     }
 
     fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
+        // With no credit left the chip takes no data frame. Saying so keeps
+        // the frame in smoltcp for a later pass; taking it would drop it,
+        // and TCP would wait a full retransmission timeout to resend it.
+        if self.wifi.credits().iter().all(|&c| c == 0) {
+            return None;
+        }
         Some(Tx {
             wifi: self.wifi,
             ctx: self.ctx,
@@ -954,7 +960,8 @@ fn report(log: &mut MemLog, m: Message<'_>) {
         (kind::EVENT, event::HANG_RECOVERY) => {
             writeln!(log, "firmware asks for hang recovery").ok();
         }
-        (kind::RX_DATA, _) => {
+        // Several frames packed in one message are normal under load.
+        (kind::RX_DATA, _) if TRACE => {
             writeln!(
                 log,
                 "data message, {} bytes, {} packed: {:02x?}",
@@ -964,8 +971,9 @@ fn report(log: &mut MemLog, m: Message<'_>) {
             )
             .ok();
         }
-        // Wi-Fi Display statistics every second, and the packet log.
-        (kind::EVENT, 0xF9) | (5, _) => {}
+        // Credits (several a second under load), Wi-Fi Display statistics
+        // every second, the packet log, and packed data messages.
+        (kind::EVENT, event::SDIO_FLOWCON | 0xF9) | (5 | kind::RX_DATA, _) => {}
         (k, id) => {
             writeln!(
                 log,
