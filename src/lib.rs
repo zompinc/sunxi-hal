@@ -18,6 +18,7 @@ pub mod gpio;
 pub mod memlog;
 pub mod mmc;
 mod mmio;
+pub mod mmu;
 #[cfg(feature = "rt")]
 pub mod rt;
 pub mod rtc;
