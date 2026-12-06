@@ -16,7 +16,7 @@
 
 use core::fmt::Write;
 use core::slice;
-use sunxi_hal::uwe5622_wifi::{self, Error, Message, Wifi, event, kind, mode};
+use sunxi_hal::uwe5622_wifi::{self, Error, Message, Wifi, event, kind};
 use sunxi_hal::{memlog::MemLog, timer, uwe5622, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
@@ -127,7 +127,7 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
         writeln!(log, "SET_REGDOM skipped: no 802.11d").ok();
     }
 
-    let ctx = wifi.open(mode::AP, info.mac, &mut other)?;
+    let ctx = wifi.open_ap(info.mac, &mut other)?;
     writeln!(
         log,
         "OPEN: AP interface, ctx {ctx}, status {}",

@@ -91,6 +91,8 @@ pub mod event {
 
 /// Interface modes for [`Wifi::open`].
 pub mod mode {
+    /// Station.
+    pub const STATION: u8 = 1;
     /// Access point.
     pub const AP: u8 = 2;
 }
@@ -357,7 +359,7 @@ impl Wifi {
             last_stamp: 0,
             last_status: 0,
             last_drain: 0,
-            data_channel: false,
+            data_channel: true,
             dialog_token: 0,
             link: Link {
                 credits: [0; 4],
@@ -566,10 +568,10 @@ impl Wifi {
     /// See [`Wifi::command`], or [`Error::Short`] if the reply lacks the
     /// MAC address and credit mode.
     pub fn get_info(&mut self, on_other: impl FnMut(Message<'_>)) -> Result<Info, Error> {
-        // TLV type 2 ("AP version") 1, as this board's Linux sends it (it
-        // asks the firmware for more buffer, docs/uwe5622-protocol.md
-        // section 11.4.3), then type 1 (4-byte alignment) 1.
-        let payload = [2, 0, 1, 0, 1, 1, 0, 1, 0, 1];
+        // TLV type 1 (4-byte alignment) 1, and a zero byte, exactly as
+        // Armbian's Linux sends it on this board (docs/uwe5622-protocol.md
+        // section 11.4.3).
+        let payload = [1, 0, 1, 0, 1, 0];
         let mut reply = [0u8; 256];
         let (_, b) = self.command(0, command::GET_INFO, &payload, &mut reply, on_other)?;
         if b.len() < 83 {
@@ -647,6 +649,42 @@ impl Wifi {
         let mut reply = [0u8; 16];
         let (ctx, _) = self.command(0, command::OPEN, &payload, &mut reply, on_other)?;
         Ok(ctx)
+    }
+
+    /// Opens the access point interface with address `mac`; returns its
+    /// context ID. Like Linux, it first opens a station interface and closes
+    /// it again: without that the firmware faults (MPU fault) after some
+    /// dozens of frames on the data channel (docs/uwe5622-protocol.md
+    /// section 11.4.5).
+    ///
+    /// # Errors
+    ///
+    /// See [`Wifi::command`].
+    pub fn open_ap(
+        &mut self,
+        mac: [u8; 6],
+        mut on_other: impl FnMut(Message<'_>),
+    ) -> Result<u8, Error> {
+        let station = self.open(mode::STATION, mac, &mut on_other)?;
+        self.close(station, mode::STATION, &mut on_other)?;
+        self.open(mode::AP, mac, on_other)
+    }
+
+    /// `CLOSE` interface `ctx`, opened in `mode`. The reply is ignored, as
+    /// Linux does.
+    ///
+    /// # Errors
+    ///
+    /// See [`Wifi::command`].
+    pub fn close(
+        &mut self,
+        ctx: u8,
+        mode: u8,
+        on_other: impl FnMut(Message<'_>),
+    ) -> Result<(), Error> {
+        let mut reply = [0u8; 16];
+        self.command(ctx, command::CLOSE, &[mode], &mut reply, on_other)?;
+        Ok(())
     }
 
     /// `START_AP` on interface `ctx` from a beacon `template` (see
@@ -758,9 +796,9 @@ impl Wifi {
             .map(|s| s.mac)
     }
 
-    /// Sends frames other than the special ones on the data channel instead
-    /// of as `TX_DATA` commands. Off by default: on the board the firmware
-    /// asserted (an MPU fault) after a burst of some 20 data-channel frames.
+    /// Sends frames other than the special ones on the data channel, as Linux
+    /// does (the default), or, when off, everything as `TX_DATA` commands.
+    /// The data channel needs the AP opened with [`Wifi::open_ap`].
     pub fn set_data_channel(&mut self, on: bool) {
         self.data_channel = on;
     }
@@ -771,10 +809,10 @@ impl Wifi {
         self.link.credits
     }
 
-    /// Sends Ethernet `frame` on interface `ctx` as a `TX_DATA` command,
-    /// waiting for its reply. With [`Wifi::set_data_channel`] on, frames
-    /// other than ARP, EAPOL and DHCP go on the data channel instead,
-    /// spending a credit, as Linux sends them. The destination's LUT index
+    /// Sends Ethernet `frame` on interface `ctx`. ARP, EAPOL and DHCP go as a
+    /// `TX_DATA` command, waiting for its reply; other frames go on the data
+    /// channel, spending a credit, as Linux sends them (unless
+    /// [`Wifi::set_data_channel`] turned that off). The destination's LUT index
     /// comes from the station table, or [`GROUP_LUT`] for a group address.
     ///
     /// Returns false, sending nothing, if the destination is not a joined
@@ -833,10 +871,10 @@ impl Wifi {
             color as u8,
         );
         message[14..14 + frame.len()].copy_from_slice(frame);
-        // Up to 3 bytes of slack after the frame, as Linux leaves
-        // (docs/uwe5622-protocol.md section 11.8.1); pkt_len has the real
-        // length.
-        let len = (14 + frame.len()).next_multiple_of(4);
+        // The bus header's len is the exact message length, as Linux sends
+        // it; the bus layer pads to a word (docs/uwe5622-protocol.md section
+        // 11.8.1).
+        let len = 14 + frame.len();
         uwe5622::send(&mut self.card, CHANNEL_DATA_TX, &message[..len])?;
         if !group {
             self.count_sent(ctx, lut, tid)?;

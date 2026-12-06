@@ -21,7 +21,7 @@ use smoltcp::phy::{self, DeviceCapabilities, Medium};
 use smoltcp::socket::udp;
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, IpAddress, IpCidr, Ipv4Address};
-use sunxi_hal::uwe5622_wifi::{self, Error, MAX_FRAME, Message, Wifi, event, kind, mode};
+use sunxi_hal::uwe5622_wifi::{self, Error, MAX_FRAME, Message, Wifi, event, kind};
 use sunxi_hal::{memlog::MemLog, timer, uwe5622, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
@@ -171,7 +171,7 @@ fn start(log: &mut MemLog) -> Result<Option<(Wifi, u8, [u8; 6])>, Error> {
     }
     let ini = wifi_ini::parse(core::str::from_utf8(data(WIFI_INI)).unwrap_or(""));
     let info = wifi.bring_up(&ini, *b"00", &[WORLD_2G], |_| {})?;
-    let ctx = wifi.open(mode::AP, info.mac, |_| {})?;
+    let ctx = wifi.open_ap(info.mac, |_| {})?;
     let mut template = [0u8; 128];
     let n = uwe5622_wifi::beacon(&mut template, info.mac, SSID, CHANNEL);
     wifi.start_ap(ctx, &template[..n], |_| {})?;
