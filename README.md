@@ -65,4 +65,14 @@ cargo run --release --bin hello -- --until "tick 3"
 
 `sunxi-run` (cargo's runner for the board's target) needs the board in FEL. If it is not, the runner sends a reset request over the console, which programs that call `Uart0::poll_reset_request()` answer with a watchdog reset, and the card brings the board back into FEL. Failing that, it runs the command in `SUNXI_POWER_CYCLE`, for example a smart plug's command line. The console port comes from `--port`, `SUNXI_PORT`, or the only USB serial port present. With `--until`, it exits 0 on the first line containing one of the `|`-separated texts and 1 after `--timeout` seconds (default 30).
 
+## Linux over FEL, as a reference
+
+`scripts/fel-linux.ps1` boots Armbian's Linux on the board entirely over FEL, with nothing written to the SD card: a reference to compare the board's behavior against, for example with the UWE5622's Linux drivers. Download an Armbian image for the Zero 2W into `artifacts/`, then:
+
+```sh
+pwsh -File scripts/fel-linux.ps1 -Port COM10
+```
+
+The first run builds TF-A's BL31 and a U-Boot whose boot command starts a kernel from memory, in the same container image as the SPL. `tools/fel-linux` then reads the image's ext4 root filesystem in place and writes the kernel, the device tree and an initramfs with a shell, the usual tools, Wi-Fi and Bluetooth tools and the UWE5622's modules and firmware. `sunxi-run` loads all of it (about 100 s, as FEL writes about 320 KB/s) and Linux prints `FEL-LINUX ready`, with the Wi-Fi driver loaded and a root shell on the serial console. `echo b > /proc/sysrq-trigger` resets the board back into FEL. Everything built stays in the gitignored `artifacts/fel-linux`.
+
 The library is the crate at the root; the programs are the `sunxi-hal-firmware` package in `firmware/`, which stamps their version from git (`version.json`) and prints it at boot.

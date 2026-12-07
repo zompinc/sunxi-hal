@@ -37,6 +37,7 @@ jobs:
           workspaces: |
             . -> target
             tools/sunxi-run -> target
+            tools/fel-linux -> target
 
       # nusb needs libudev on Linux.
       - name: Host tool dependencies
@@ -49,6 +50,7 @@ jobs:
         run: |
           cargo fmt --check
           (cd tools/sunxi-run && cargo fmt --check)
+          (cd tools/fel-linux && cargo fmt --check)
 
       # On the board's target (the default in .cargo/config.toml). Only the
       # library and the programs: nothing here runs on the host, and the
@@ -59,6 +61,7 @@ jobs:
           cargo clippy --release -p sunxi-hal --lib --no-default-features -- -D warnings
           cargo clippy --release -p sunxi-hal-firmware --bins -- -D warnings
           (cd tools/sunxi-run && cargo clippy --all-targets -- -D warnings)
+          (cd tools/fel-linux && cargo clippy --all-targets -- -D warnings)
 
       - name: Docs
         env:
@@ -66,6 +69,7 @@ jobs:
         run: |
           cargo doc --no-deps -p sunxi-hal
           (cd tools/sunxi-run && cargo doc --no-deps)
+          (cd tools/fel-linux && cargo doc --no-deps)
 
       - name: Build programs
         run: cargo build --release -p sunxi-hal-firmware --bins

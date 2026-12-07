@@ -1,6 +1,7 @@
 # Cargo build output
 /target/
 /tools/sunxi-run/target/
+/tools/fel-linux/target/
 
 # Downloaded firmware and card images
 /artifacts/
