@@ -11,12 +11,13 @@ Builds, into artifacts/fel-linux (gitignored):
    ghcr.io/zompinc/uboot-arm64-toolchain, with Podman (or Docker with
    -Engine docker). Built once; -Rebuild builds them again.
 1. The kernel, device tree and an initramfs from the Armbian image, with
-   tools/fel-linux.
+   ramroot (https://github.com/zompinc/ramroot), installed by
+   `cargo install --git https://github.com/zompinc/ramroot`.
 
 Then sunxi-run loads U-Boot's SPL (artifacts/sunxi-spl.bin, from
 scripts/build-spl.ps1), U-Boot, the device tree, the kernel and the
 initramfs into DRAM over FEL, and starts BL31. Linux is up when the console
-shows "FEL-LINUX ready"; a root shell runs on the serial console (115200).
+shows "RAMROOT ready"; a root shell runs on the serial console (115200).
 The UWE5622 drivers are loaded; for Bluetooth, run
 `rfkill unblock all; hciattach_opi -s 1500000 /dev/ttyBT0 sprd`.
 `echo b > /proc/sysrq-trigger` resets the board back into FEL.
@@ -138,16 +139,11 @@ if (-not $Image) {
   }
   $Image = $found[0].FullName
 }
-# From the tool's folder: cargo takes its config from the current directory,
-# and the repo root's builds for the board.
-Push-Location (Join-Path $root 'tools/fel-linux')
-try {
-  cargo run --release -q -- $Image $out
-  if ($LASTEXITCODE -ne 0) { throw 'tools/fel-linux failed.' }
+if (-not (Get-Command ramroot -ErrorAction SilentlyContinue)) {
+  throw 'ramroot is not installed: cargo install --git https://github.com/zompinc/ramroot'
 }
-finally {
-  Pop-Location
-}
+ramroot build --board orangepi-zero2w $Image $out
+if ($LASTEXITCODE -ne 0) { throw 'ramroot failed.' }
 
 if ($NoBoot) { return }
 
@@ -161,7 +157,7 @@ $runArgs = @(
   '--data', ('{0:x}={1}' -f $DtbAt, (Join-Path $out 'board.dtb')),
   '--data', ('{0:x}={1}' -f $KernelAt, (Join-Path $out 'Image.gz')),
   '--data', ('{0:x}={1}' -f $InitrdAt, (Join-Path $out 'initramfs.cpio.gz')),
-  '--until', 'FEL-LINUX ready|Kernel panic', '--timeout', '400'
+  '--until', 'RAMROOT ready|Kernel panic', '--timeout', '400'
 )
 if ($Port) { $runArgs += @('--port', $Port) }
 sunxi-run @runArgs
