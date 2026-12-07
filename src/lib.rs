@@ -14,7 +14,10 @@ pub mod bt_ini;
 pub mod ccu;
 #[cfg(feature = "critical-section")]
 mod critical;
+#[cfg(feature = "embassy")]
+pub mod embassy;
 pub mod gpio;
+pub mod irq;
 pub mod memlog;
 pub mod mmc;
 mod mmio;
