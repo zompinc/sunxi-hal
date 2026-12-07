@@ -5,7 +5,12 @@
 //! `_start` runs on core 0 at EL3 with the MMU and caches off. With
 //! `--core N`, `sunxi-run` powers that core up at `_start` instead, while FEL
 //! goes on running on core 0. Either way one core arrives: it sets the stack,
-//! zeroes `.bss` and calls the function named in `entry!`.
+//! zeroes `.bss`, turns the instruction cache on and calls the function named
+//! in `entry!`.
+//!
+//! The instruction cache works with the MMU off: instruction fetches are then
+//! cacheable, while data accesses stay uncached (Device memory). Nothing here
+//! writes code after it starts, so the cache needs no maintenance later.
 
 // `global_asm!` takes no attributes of its own, so the module opts in.
 #![allow(unsafe_code)]
@@ -37,12 +42,30 @@ _start:
     cmp     x1, #(3 << 2)
     b.ne    3f
     msr     vbar_el3, x0
+    ic      iallu
+    dsb     sy
+    isb
+    mrs     x2, sctlr_el3
+    orr     x2, x2, #(1 << 12)
+    msr     sctlr_el3, x2
     b       5f
 3:  cmp     x1, #(2 << 2)
     b.ne    4f
     msr     vbar_el2, x0
+    ic      iallu
+    dsb     sy
+    isb
+    mrs     x2, sctlr_el2
+    orr     x2, x2, #(1 << 12)
+    msr     sctlr_el2, x2
     b       5f
 4:  msr     vbar_el1, x0
+    ic      iallu
+    dsb     sy
+    isb
+    mrs     x2, sctlr_el1
+    orr     x2, x2, #(1 << 12)
+    msr     sctlr_el1, x2
 5:  isb
     bl      __sunxi_hal_main
 
