@@ -3,8 +3,9 @@
 //! The program writes its output into a ring buffer at the symbol
 //! `SUNXI_LOG`. `sunxi-run` finds the symbol in the ELF, starts the program on
 //! core 1 so the boot ROM's FEL code goes on running on core 0, and reads the
-//! buffer over FEL several times a second. With the MMU off all memory is
-//! uncached, so what core 1 writes is what FEL reads.
+//! buffer over FEL several times a second. FEL runs with its caches off, so
+//! each write is cleaned from this core's data cache to memory as well, for
+//! when [`mmu::enable`] has turned the cache on.
 //!
 //! The layout, which `sunxi-run` relies on: a 16-byte header of four
 //! little-endian words (`MAGIC`, the data size, the count of bytes ever
@@ -14,6 +15,8 @@
 #![allow(unsafe_code)]
 
 use core::{cell::UnsafeCell, fmt, ptr};
+
+use crate::mmu;
 
 /// "SXLG": the header's first word once the program has set the buffer up.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"SXLG");
@@ -66,6 +69,7 @@ impl MemLog {
             ptr::write_volatile(&raw mut (*log.buffer).size, SIZE_U32);
             ptr::write_volatile(&raw mut (*log.buffer).magic, MAGIC);
         }
+        mmu::clean(log.buffer as usize, 16);
         log
     }
 
@@ -83,13 +87,19 @@ impl MemLog {
         unsafe {
             let mut head = ptr::read_volatile(&raw const (*self.buffer).head);
             let data = (&raw mut (*self.buffer).data).cast::<u8>();
+            let first = head as usize % SIZE;
             for &byte in bytes {
                 ptr::write_volatile(data.add(head as usize % SIZE), byte);
                 head = head.wrapping_add(1);
             }
-            // The bytes first, then the count that makes them visible.
-            core::arch::asm!("dmb sy", options(nostack, preserves_flags));
+            // The bytes first, then the count that makes them visible:
+            // `clean` ends with a barrier.
+            let n = bytes.len().min(SIZE);
+            let to_end = n.min(SIZE - first);
+            mmu::clean(data as usize + first, to_end);
+            mmu::clean(data as usize, n - to_end);
             ptr::write_volatile(&raw mut (*self.buffer).head, head);
+            mmu::clean(&raw const (*self.buffer).head as usize, 4);
         }
     }
 }

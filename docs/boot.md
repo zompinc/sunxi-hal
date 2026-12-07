@@ -58,7 +58,7 @@ Each chip family sets up its DRAM its own way. The steps in between differ, but 
 - **eGON**: Allwinner's boot image header: a signature (`eGON.BT0`), a checksum and a length, which the boot ROM checks before running an SPL from the SD card.
 - **EL3, EL2**: exception levels, the Arm privilege levels. EL3 is the highest (secure firmware), EL2 the hypervisor level.
 - **FEL**: the boot ROM's USB mode (VID:PID `1f3a:efe8`), which lets a host read and write memory and call code.
-- **MMU**: the memory management unit. With it off, all memory is uncached device memory, which is why the DRAM test takes about 3 s for 16 MiB.
+- **MMU**: the memory management unit. With it off, all memory is uncached device memory, which is why the DRAM test takes about 3 s for 16 MiB. `mmu::enable()` turns it on with the data cache; cache-check then reads 16 MiB in 21 ms instead of 452 ms.
 - **RMR**: the Reset Management Register; writing it warm-resets the core into AArch64 at the address in RVBAR.
 - **SPL**: U-Boot's Secondary Program Loader, the small first stage that sets up DRAM.
 - **SRAM A1**: the H618's internal memory at `0x20000`, part of which FEL uses for itself.

@@ -25,7 +25,7 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, IpAddress, IpCidr, Ipv4Address};
 use sunxi_hal::uwe5622_wifi::{self, Error, MAX_FRAME, Message, Wifi, event, kind};
 use sunxi_hal::wpa2::{self, GroupKey, Handshake, Rng, Step};
-use sunxi_hal::{memlog::MemLog, timer, uwe5622, watchdog, wifi_ini};
+use sunxi_hal::{memlog::MemLog, mmu, timer, uwe5622, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
 
@@ -59,6 +59,7 @@ const RATE_REPORT_US: u64 = 5_000_000;
 const WORLD_2G: [u32; 7] = [2_402_000, 2_482_000, 40_000, 600, 2000, 0, 0];
 
 fn main() -> ! {
+    mmu::enable();
     watchdog::start(16_000);
     timer::init();
     let mut log = MemLog::new();
