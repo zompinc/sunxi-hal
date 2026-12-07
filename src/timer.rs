@@ -64,3 +64,38 @@ pub fn core_id() -> u8 {
     // Affinity level 0, the core within the cluster.
     (value & 0b11) as u8
 }
+
+/// `CNTPS_CTL_EL1.ENABLE`: the Secure physical timer compares.
+const CTL_ENABLE: u64 = 1;
+
+/// Arms the Secure physical timer (`CNTPS`) to raise its interrupt,
+/// [`Interrupt::SecurePhysicalTimer`](crate::irq::Interrupt), once the
+/// counter reaches `at_us` microseconds since power-on; a time already past
+/// raises it at once. Replaces any earlier alarm. Needs EL3, where the
+/// program runs.
+#[allow(unsafe_code)]
+pub fn set_alarm(at_us: u64) {
+    let at = at_us.saturating_mul(COUNTER_HZ / 1_000_000);
+    // SAFETY: writes the Secure physical timer's compare value and control,
+    // which only decide when its interrupt is raised; EL3 may access them.
+    unsafe {
+        asm!(
+            "msr cntps_cval_el1, {at}",
+            "msr cntps_ctl_el1, {ctl}",
+            "isb",
+            at = in(reg) at,
+            ctl = in(reg) CTL_ENABLE,
+            options(nomem, nostack),
+        );
+    }
+}
+
+/// Disarms the alarm, which also drops its interrupt: the timer's output
+/// is a level that stays up until then.
+#[allow(unsafe_code)]
+pub fn clear_alarm() {
+    // SAFETY: as for `set_alarm`.
+    unsafe {
+        asm!("msr cntps_ctl_el1, xzr", "isb", options(nomem, nostack));
+    }
+}

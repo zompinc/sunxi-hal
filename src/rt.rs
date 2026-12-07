@@ -71,7 +71,8 @@ _start:
 
 // Sixteen entries of 0x80 bytes: current EL with SP0, current EL with
 // SPx, lower EL in AArch64, lower EL in AArch32; each synchronous, IRQ,
-// FIQ, SError. Every one passes its index to the Rust handler.
+// FIQ, SError. Every one but the IRQ one (5, see `irq`) passes its index
+// to the Rust handler, which reports it.
 .section .text.__sunxi_hal_vectors, "ax"
 .balign 2048
 .global __sunxi_hal_vectors
@@ -92,8 +93,7 @@ __sunxi_hal_vectors:
     mov     x0, #4
     b       __sunxi_hal_exception
 .balign 0x80
-    mov     x0, #5
-    b       __sunxi_hal_exception
+    b       __sunxi_hal_irq_entry
 .balign 0x80
     mov     x0, #6
     b       __sunxi_hal_exception
@@ -124,6 +124,40 @@ __sunxi_hal_vectors:
 .balign 0x80
     mov     x0, #15
     b       __sunxi_hal_exception
+
+// An IRQ at the current level, with SPx: the only exception that returns.
+// Saves the registers a Rust call may clobber (x0-x18, the frame pointer
+// and the link register), calls the dispatcher in `irq`, restores them and
+// returns. The dispatcher runs with IRQs masked and causes no other
+// exception, so ELR and SPSR stay as they were; the target is soft-float,
+// so there are no FP/SIMD registers to save.
+__sunxi_hal_irq_entry:
+    sub     sp, sp, #176
+    stp     x0, x1, [sp, #0]
+    stp     x2, x3, [sp, #16]
+    stp     x4, x5, [sp, #32]
+    stp     x6, x7, [sp, #48]
+    stp     x8, x9, [sp, #64]
+    stp     x10, x11, [sp, #80]
+    stp     x12, x13, [sp, #96]
+    stp     x14, x15, [sp, #112]
+    stp     x16, x17, [sp, #128]
+    stp     x18, x29, [sp, #144]
+    str     x30, [sp, #160]
+    bl      __sunxi_hal_irq
+    ldr     x30, [sp, #160]
+    ldp     x18, x29, [sp, #144]
+    ldp     x16, x17, [sp, #128]
+    ldp     x14, x15, [sp, #112]
+    ldp     x12, x13, [sp, #96]
+    ldp     x10, x11, [sp, #80]
+    ldp     x8, x9, [sp, #64]
+    ldp     x6, x7, [sp, #48]
+    ldp     x4, x5, [sp, #32]
+    ldp     x2, x3, [sp, #16]
+    ldp     x0, x1, [sp, #0]
+    add     sp, sp, #176
+    eret
 "#
 );
 
