@@ -25,10 +25,11 @@
 #![allow(unsafe_code)]
 
 use core::future::poll_fn;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use core::task::Poll;
 
 use embassy_sync::waitqueue::AtomicWaker;
+use embassy_time::Timer;
 use embassy_usb_driver::{
     Direction, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError,
     EndpointError, EndpointInfo, EndpointType, Event, Speed, Unsupported,
@@ -80,7 +81,6 @@ const POWER_RESUME: u8 = 1 << 2;
 const USB_SUSPEND: u8 = 1 << 0;
 const USB_RESUME: u8 = 1 << 1;
 const USB_RESET: u8 = 1 << 2;
-const USB_DISCON: u8 = 1 << 5;
 /// CSR0L bits and the values written (section 2.3.1).
 const CSR0_RXPKTRDY: u8 = 1 << 0;
 const CSR0_TXPKTRDY: u8 = 1 << 1;
@@ -165,30 +165,75 @@ static BUS_WAKER: AtomicWaker = AtomicWaker::new();
 static EP0_WAKER: AtomicWaker = AtomicWaker::new();
 static IN_WAKERS: [AtomicWaker; ENDPOINTS + 1] = [const { AtomicWaker::new() }; ENDPOINTS + 1];
 static OUT_WAKERS: [AtomicWaker; ENDPOINTS + 1] = [const { AtomicWaker::new() }; ENDPOINTS + 1];
+/// The INTRUSB events this driver enables and reports. Not Discon: VBUS
+/// is forced valid, so the session never ends (section 5.3).
+const USB_ENABLED: u8 = USB_RESET | USB_RESUME | USB_SUSPEND;
 /// INTRUSB bits seen and not yet reported by `poll`.
 static USB_EVENTS: AtomicU8 = AtomicU8::new(0);
-/// Set by every EP0 interrupt; EP0 operations clear it before acting and
-/// wait for it afterwards.
+/// Set by every EP0 interrupt; `control_accept_set_address` waits for it.
 static EP0_EVENT: AtomicBool = AtomicBool::new(false);
 /// Endpoints the stack has enabled, bit n for endpoint n.
 static IN_ENABLED: AtomicU16 = AtomicU16::new(0);
 static OUT_ENABLED: AtomicU16 = AtomicU16::new(0);
-/// Counts bus resets, so an operation started before one fails.
-static RESETS: AtomicU32 = AtomicU32::new(0);
+/// Moves on at every bus reset, suspend and `disable`: a control
+/// operation started before it is over (the trait's "aborting a control
+/// transfer").
+static EPOCH: AtomicU32 = AtomicU32::new(0);
 static TAKEN: AtomicBool = AtomicBool::new(false);
-/// Interrupts taken, for [`diagnostics`].
-static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
 
-/// The controller's state, for bring-up: the word at 0x40 (POWER, DEVCTL,
-/// INDEX, VEND0), ISCR, interrupts taken and bus resets seen.
+// Bring-up diagnostics.
+static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
+static RESETS: AtomicU32 = AtomicU32::new(0);
+static INITS: AtomicU32 = AtomicU32::new(0);
+static SESSION_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
+/// Every `INTRUSB` value seen, OR-ed, and the last `INTRTX | INTRRX << 16`.
+static USB_SEEN: AtomicU8 = AtomicU8::new(0);
+static LAST_TX_RX: AtomicU32 = AtomicU32::new(0);
+/// The interrupt storm guard: interrupts in the current 100 ms window.
+static WINDOW_START_US: AtomicU64 = AtomicU64::new(0);
+static WINDOW_COUNT: AtomicU32 = AtomicU32::new(0);
+static STORMS: AtomicU32 = AtomicU32::new(0);
+/// More interrupts than this in 100 ms is a storm: full speed carries at
+/// most about 2000 packets in that time.
+const STORM_LIMIT: u32 = 20_000;
+
+/// The controller's state, for bring-up.
+#[derive(Clone, Copy, Debug)]
+pub struct Diagnostics {
+    /// The word at 0x40: POWER, DEVCTL, INDEX, VEND0.
+    pub power: u32,
+    /// The port controller's ISCR.
+    pub iscr: u32,
+    /// Interrupts taken.
+    pub interrupts: u32,
+    /// Bus resets seen.
+    pub resets: u32,
+    /// Times the controller was set up (`Bus::enable`).
+    pub inits: u32,
+    /// Times the B-device session did not come up within 100 ms.
+    pub session_timeouts: u32,
+    /// Every `INTRUSB` value seen, OR-ed.
+    pub usb_seen: u8,
+    /// The last INTRTX (low half) and INTRRX (high half).
+    pub last_tx_rx: u32,
+    /// Times the storm guard turned the interrupt off.
+    pub storms: u32,
+}
+
+/// The controller's state, for bring-up.
 #[must_use]
-pub fn diagnostics() -> [u32; 4] {
-    [
-        mmio::read(POWER),
-        mmio::read(ISCR),
-        INTERRUPTS.load(Ordering::Relaxed),
-        RESETS.load(Ordering::Relaxed),
-    ]
+pub fn diagnostics() -> Diagnostics {
+    Diagnostics {
+        power: mmio::read(POWER),
+        iscr: mmio::read(ISCR),
+        interrupts: INTERRUPTS.load(Ordering::Relaxed),
+        resets: RESETS.load(Ordering::Relaxed),
+        inits: INITS.load(Ordering::Relaxed),
+        session_timeouts: SESSION_TIMEOUTS.load(Ordering::Relaxed),
+        usb_seen: USB_SEEN.load(Ordering::Relaxed),
+        last_tx_rx: LAST_TX_RX.load(Ordering::Relaxed),
+        storms: STORMS.load(Ordering::Relaxed),
+    }
 }
 
 /// Each endpoint's FIFO and packet size, set when it is allocated.
@@ -207,30 +252,55 @@ fn slot(n: usize) -> Slot {
     unsafe { SLOTS[n] }.expect("endpoint allocated")
 }
 
+fn wake_all() {
+    BUS_WAKER.wake();
+    EP0_EVENT.store(true, Ordering::Release);
+    EP0_WAKER.wake();
+    for w in IN_WAKERS.iter().chain(OUT_WAKERS.iter()) {
+        w.wake();
+    }
+}
+
 fn on_interrupt() {
-    // Bring-up guard: an interrupt that never clears would starve every
-    // task; stop it and let `diagnostics` show it.
-    if INTERRUPTS.fetch_add(1, Ordering::Relaxed) > 1_000_000 {
+    INTERRUPTS.fetch_add(1, Ordering::Relaxed);
+    // An interrupt that never clears would starve every task: turn it off
+    // and let `diagnostics` show it.
+    let now = timer::now_us();
+    if now - WINDOW_START_US.load(Ordering::Relaxed) > 100_000 {
+        WINDOW_START_US.store(now, Ordering::Relaxed);
+        WINDOW_COUNT.store(0, Ordering::Relaxed);
+    }
+    if WINDOW_COUNT.fetch_add(1, Ordering::Relaxed) > STORM_LIMIT {
+        STORMS.fetch_add(1, Ordering::Relaxed);
         irq::disable(irq::Interrupt::UsbOtg);
     }
     // Read each status register once: reading clears it (section 2.1).
-    let usb = r8(INTRUSB);
+    let seen = r8(INTRUSB);
     let tx = r16(INTRTX);
     let rx = r16(INTRRX);
+    USB_SEEN.fetch_or(seen, Ordering::Relaxed);
+    LAST_TX_RX.store(u32::from(tx) | u32::from(rx) << 16, Ordering::Relaxed);
+    // SOF and the rest latch whether enabled or not.
+    let usb = seen & USB_ENABLED;
     if usb & USB_RESET != 0 {
-        RESETS.fetch_add(1, Ordering::AcqRel);
+        RESETS.fetch_add(1, Ordering::Relaxed);
+        EPOCH.fetch_add(1, Ordering::AcqRel);
         IN_ENABLED.store(0, Ordering::Release);
         OUT_ENABLED.store(0, Ordering::Release);
+        // A reset turns every endpoint interrupt back on (section 5.1).
+        // Put them right here, before any endpoint is enabled again.
+        w16(INTRTXE, 1);
+        w16(INTRRXE, 0);
+        // A suspend or resume from before the reset is stale.
+        USB_EVENTS.store(USB_RESET, Ordering::Release);
+    } else if usb != 0 {
+        if usb & USB_SUSPEND != 0 {
+            EPOCH.fetch_add(1, Ordering::AcqRel);
+        }
+        USB_EVENTS.fetch_or(usb, Ordering::AcqRel);
     }
     if usb != 0 {
-        USB_EVENTS.fetch_or(usb, Ordering::AcqRel);
-        BUS_WAKER.wake();
-        // A reset or suspend ends whatever anyone waits for.
-        EP0_EVENT.store(true, Ordering::Release);
-        EP0_WAKER.wake();
-        for w in IN_WAKERS.iter().chain(OUT_WAKERS.iter()) {
-            w.wake();
-        }
+        wake_all();
     }
     if tx & 1 != 0 {
         EP0_EVENT.store(true, Ordering::Release);
@@ -354,56 +424,74 @@ impl embassy_usb_driver::Driver<'_> for Driver {
             "the MUSB's EP0 packet size is 64"
         );
         irq::set_handler(irq::Interrupt::UsbOtg, on_interrupt);
-        Bus {
-            powered: false,
-            pending_address: None,
-        }
+        Bus { powered: false }
     }
 }
 
 /// The bus and the control pipe.
 pub struct Bus {
     powered: bool,
-    pending_address: Option<u8>,
+}
+
+/// CSR0L, read with EP0 selected.
+fn csr0() -> u8 {
+    indexed(0, || r8(CSR0L))
+}
+
+/// Whether the current control transfer was cut short: a `SetupEnd` or a
+/// stall, left for `poll` to clear.
+fn ep0_aborted(csr: u8) -> bool {
+    csr & (CSR0_SETUPEND | CSR0_SENTSTALL) != 0
+}
+
+/// Writes CSR0L, unless the control transfer begun in `epoch` is over:
+/// the epoch moved on, the core reports an abort, or (with
+/// `needs_packet`) no SETUP or OUT packet waits to be serviced. Clears
+/// `EP0_EVENT` first, so an interrupt after the write is the one waited
+/// for. Returns whether it wrote.
+fn ep0_write(epoch: u32, value: u8, needs_packet: bool) -> bool {
+    indexed(0, || {
+        let csr = r8(CSR0L);
+        if EPOCH.load(Ordering::Acquire) != epoch
+            || ep0_aborted(csr)
+            || (needs_packet && csr & CSR0_RXPKTRDY == 0)
+        {
+            return false;
+        }
+        EP0_EVENT.store(false, Ordering::Release);
+        w8(CSR0L, value);
+        true
+    })
+}
+
+/// Waits until CSR0L satisfies `ready`, looking at the register after
+/// every EP0 interrupt. `None` if the transfer begun in `epoch` is over.
+async fn ep0_wait(epoch: u32, ready: impl Fn(u8) -> bool) -> Option<u8> {
+    poll_fn(|cx| {
+        EP0_WAKER.register(cx.waker());
+        if EPOCH.load(Ordering::Acquire) != epoch {
+            return Poll::Ready(None);
+        }
+        let csr = csr0();
+        if ep0_aborted(csr) {
+            Poll::Ready(None)
+        } else if ready(csr) {
+            Poll::Ready(Some(csr))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 impl Bus {
-    /// Waits for the next EP0 interrupt after `EP0_EVENT` was cleared, or a
-    /// bus reset since `resets`. Returns CSR0L, or `None` after a reset.
-    async fn ep0_wait(resets: u32) -> Option<u8> {
-        poll_fn(|cx| {
-            EP0_WAKER.register(cx.waker());
-            if RESETS.load(Ordering::Acquire) != resets {
-                return Poll::Ready(None);
-            }
-            if EP0_EVENT.swap(false, Ordering::AcqRel) {
-                Poll::Ready(Some(indexed(0, || r8(CSR0L))))
-            } else {
-                Poll::Pending
-            }
-        })
-        .await
-    }
-
-    /// Writes CSR0L after clearing `EP0_EVENT`, so the interrupt the write
-    /// leads to is the one `ep0_wait` sees.
-    fn ep0_write(value: u8) {
-        EP0_EVENT.store(false, Ordering::Release);
-        indexed(0, || w8(CSR0L, value));
-    }
-
-    /// Whether the current control transfer was cut short: a `SetupEnd` or
-    /// stall, left for `poll` to handle.
-    fn ep0_aborted(csr: u8) -> bool {
-        csr & (CSR0_SETUPEND | CSR0_SENTSTALL) != 0
-    }
-
-    fn init() {
+    async fn init() {
+        INITS.fetch_add(1, Ordering::Relaxed);
         // Disconnect if FEL left the controller connected, so the host sees
         // an unplug before the new device (section 4, step 1).
         if mmio::read(USB_BGR_REG) & (1 << 24) != 0 {
             w8(POWER, 0);
-            timer::delay_us(50_000);
+            Timer::after_millis(50).await;
         }
         // Clocks and resets: PHY0 reset off and clock on; OTG reset pulsed
         // with its bus clock on.
@@ -413,11 +501,19 @@ impl Bus {
         mmio::modify(USB_BGR_REG, 0, 1 << 8);
         mmio::modify(USB_BGR_REG, 0, 1 << 24);
         // ID forced high (B device, so peripheral), VBUS forced valid; the
-        // change flags written 0 (section 4, step 3).
-        mmio::modify(ISCR, 0xFC70, 0b11 << 14 | 0b11 << 12 | 0b11 << 10);
+        // change flags written 0 and the port interrupts off (section 4,
+        // step 3).
+        mmio::modify(ISCR, 0xFC7F, 0b11 << 14 | 0b11 << 12 | 0b11 << 10);
         // Wait for the B-device session (step 4).
-        let end = timer::now_us() + 100_000;
-        while r8(DEVCTL) & 0x85 != 0x81 && timer::now_us() < end {}
+        let mut waited = 0;
+        while r8(DEVCTL) & 0x85 != 0x81 {
+            if waited == 100 {
+                SESSION_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+                break;
+            }
+            Timer::after_millis(1).await;
+            waited += 1;
+        }
         w8(VEND0, 0);
         // Full speed only: HSEnab off, SoftConn off (step 5).
         w8(POWER, 0);
@@ -451,7 +547,8 @@ impl Bus {
         EP0_EVENT.store(false, Ordering::Release);
         IN_ENABLED.store(0, Ordering::Release);
         OUT_ENABLED.store(0, Ordering::Release);
-        w8(INTRUSBE, USB_DISCON | USB_RESET | USB_RESUME | USB_SUSPEND);
+        EPOCH.fetch_add(1, Ordering::AcqRel);
+        w8(INTRUSBE, USB_ENABLED);
         w16(INTRTXE, 1);
         irq::enable(irq::Interrupt::UsbOtg);
         w8(POWER, POWER_SOFTCONN);
@@ -460,7 +557,7 @@ impl Bus {
 
 impl embassy_usb_driver::Bus for Bus {
     async fn enable(&mut self) {
-        Self::init();
+        Self::init().await;
     }
 
     async fn disable(&mut self) {
@@ -468,7 +565,8 @@ impl embassy_usb_driver::Bus for Bus {
         irq::disable(irq::Interrupt::UsbOtg);
         IN_ENABLED.store(0, Ordering::Release);
         OUT_ENABLED.store(0, Ordering::Release);
-        RESETS.fetch_add(1, Ordering::AcqRel);
+        EPOCH.fetch_add(1, Ordering::AcqRel);
+        wake_all();
     }
 
     async fn poll(&mut self) -> Event {
@@ -481,17 +579,13 @@ impl embassy_usb_driver::Bus for Bus {
             BUS_WAKER.register(cx.waker());
             // Bus events first: they make a SETUP received before them stale.
             let events = USB_EVENTS.load(Ordering::Acquire);
-            for bit in [USB_RESET, USB_SUSPEND, USB_RESUME, USB_DISCON] {
+            for bit in [USB_RESET, USB_SUSPEND, USB_RESUME] {
                 if events & bit == 0 {
                     continue;
                 }
                 USB_EVENTS.fetch_and(!bit, Ordering::AcqRel);
                 return Poll::Ready(match bit {
                     USB_RESET => {
-                        self.pending_address = None;
-                        // A reset turns every endpoint interrupt back on.
-                        w16(INTRTXE, 1);
-                        w16(INTRRXE, 0);
                         let speed = if r8(POWER) & POWER_HSMODE != 0 {
                             Speed::High
                         } else {
@@ -500,11 +594,7 @@ impl embassy_usb_driver::Bus for Bus {
                         Event::Reset(speed)
                     }
                     USB_SUSPEND => Event::Suspend,
-                    USB_RESUME => Event::Resume,
-                    _ => {
-                        self.powered = false;
-                        Event::PowerRemoved
-                    }
+                    _ => Event::Resume,
                 });
             }
             // EP0 (section 6.1): clear a stall or an aborted transfer, then
@@ -517,13 +607,18 @@ impl embassy_usb_driver::Bus for Bus {
                 if csr & CSR0_SETUPEND != 0 {
                     w8(CSR0L, CSR0_SERVICED_SETUPEND);
                 }
-                if csr & CSR0_RXPKTRDY != 0 && r16(COUNT) == 8 {
-                    let mut setup = [0; 8];
-                    fifo_read(0, &mut setup);
-                    Some(setup)
-                } else {
-                    None
+                if csr & CSR0_RXPKTRDY == 0 {
+                    return None;
                 }
+                if r16(COUNT) != 8 {
+                    // An OUT data packet nobody waits for: stall it, or EP0
+                    // stays stuck on it.
+                    w8(CSR0L, CSR0_SERVICED_STALL);
+                    return None;
+                }
+                let mut setup = [0; 8];
+                fifo_read(0, &mut setup);
+                Some(setup)
             });
             match setup {
                 Some(setup) => Poll::Ready(Event::Setup(setup)),
@@ -538,23 +633,19 @@ impl embassy_usb_driver::Bus for Bus {
     }
 
     async fn control_data_out(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        let resets = RESETS.load(Ordering::Acquire);
+        let epoch = EPOCH.load(Ordering::Acquire);
         // Done with the SETUP; the data stage follows (section 6.2).
-        Self::ep0_write(CSR0_SERVICED);
+        if !ep0_write(epoch, CSR0_SERVICED, true) {
+            return Err(EndpointError::Disabled);
+        }
         let mut total = 0;
         loop {
-            let csr = Self::ep0_wait(resets)
+            ep0_wait(epoch, |csr| csr & CSR0_RXPKTRDY != 0)
                 .await
                 .ok_or(EndpointError::Disabled)?;
-            if Self::ep0_aborted(csr) {
-                return Err(EndpointError::Disabled);
-            }
-            if csr & CSR0_RXPKTRDY == 0 {
-                continue;
-            }
             let n = indexed(0, || usize::from(r16(COUNT)));
             if total + n > buf.len() {
-                Self::ep0_write(CSR0_SERVICED_STALL);
+                ep0_write(epoch, CSR0_SERVICED_STALL, true);
                 return Err(EndpointError::BufferOverflow);
             }
             indexed(0, || fifo_read(0, &mut buf[total..total + n]));
@@ -564,7 +655,9 @@ impl embassy_usb_driver::Bus for Bus {
                 // ends the stage with the status it chooses (section 6.5).
                 return Ok(total);
             }
-            Self::ep0_write(CSR0_SERVICED);
+            if !ep0_write(epoch, CSR0_SERVICED, true) {
+                return Err(EndpointError::Disabled);
+            }
         }
     }
 
@@ -573,49 +666,47 @@ impl embassy_usb_driver::Bus for Bus {
         data: &[u8],
         needs_zlp: bool,
     ) -> Result<(), EndpointDisabledError> {
-        let resets = RESETS.load(Ordering::Acquire);
-        indexed(0, || w8(CSR0L, CSR0_SERVICED));
+        let epoch = EPOCH.load(Ordering::Acquire);
+        if !ep0_write(epoch, CSR0_SERVICED, true) {
+            return Err(EndpointDisabledError);
+        }
         let zlp = needs_zlp && !data.is_empty() && data.len().is_multiple_of(EP0_MAX_PACKET);
         let mut chunks = data.chunks(EP0_MAX_PACKET).peekable();
         loop {
             let chunk = chunks.next().unwrap_or(&[]);
             let last = chunks.peek().is_none() && (!zlp || chunk.is_empty());
-            EP0_EVENT.store(false, Ordering::Release);
-            indexed(0, || {
+            let sent = indexed(0, || {
+                if EPOCH.load(Ordering::Acquire) != epoch || ep0_aborted(r8(CSR0L)) {
+                    return false;
+                }
                 fifo_write(0, chunk);
                 w8(CSR0L, if last { CSR0_TX_DATAEND } else { CSR0_TX });
+                true
             });
+            if !sent {
+                return Err(EndpointDisabledError);
+            }
             if last {
                 // The core runs the status stage itself (section 6.3).
                 return Ok(());
             }
-            loop {
-                let csr = Self::ep0_wait(resets).await.ok_or(EndpointDisabledError)?;
-                if Self::ep0_aborted(csr) {
-                    return Err(EndpointDisabledError);
-                }
-                if csr & CSR0_TXPKTRDY == 0 {
-                    break;
-                }
-            }
-            if chunk.is_empty() {
-                return Ok(());
-            }
+            ep0_wait(epoch, |csr| csr & CSR0_TXPKTRDY == 0)
+                .await
+                .ok_or(EndpointDisabledError)?;
         }
     }
 
     async fn control_accept(&mut self) {
         // Serviced + DataEnd: the core answers the status stage.
-        indexed(0, || {
-            if r8(CSR0L) & CSR0_RXPKTRDY != 0 {
-                w8(CSR0L, CSR0_SERVICED_DATAEND);
-            }
-        });
+        ep0_write(EPOCH.load(Ordering::Acquire), CSR0_SERVICED_DATAEND, true);
     }
 
     async fn control_reject(&mut self) {
         indexed(0, || {
             let csr = r8(CSR0L);
+            if ep0_aborted(csr) {
+                return;
+            }
             w8(
                 CSR0L,
                 if csr & CSR0_RXPKTRDY != 0 {
@@ -630,13 +721,24 @@ impl embassy_usb_driver::Bus for Bus {
     async fn control_accept_set_address(&mut self, addr: u8) {
         // Accept first; the address takes effect once the status stage is
         // done, which the next EP0 interrupt says (section 6.4).
-        let resets = RESETS.load(Ordering::Acquire);
-        self.pending_address = Some(addr);
-        Self::ep0_write(CSR0_SERVICED_DATAEND);
-        if Self::ep0_wait(resets).await.is_some() {
+        let epoch = EPOCH.load(Ordering::Acquire);
+        if !ep0_write(epoch, CSR0_SERVICED_DATAEND, true) {
+            return;
+        }
+        let done = poll_fn(|cx| {
+            EP0_WAKER.register(cx.waker());
+            if EPOCH.load(Ordering::Acquire) != epoch {
+                Poll::Ready(false)
+            } else if EP0_EVENT.swap(false, Ordering::AcqRel) {
+                Poll::Ready(true)
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        if done && !ep0_aborted(csr0()) {
             indexed(0, || w8(FADDR, addr & 0x7F));
         }
-        self.pending_address = None;
     }
 
     #[expect(
@@ -661,12 +763,17 @@ impl embassy_usb_driver::Bus for Bus {
                         w8(TXCSRL, TX_KEEP | TX_FLUSH);
                     }
                     w8(TXCSRL, TX_KEEP | TX_CLRDATATOG);
+                    w16(INTRTXE, r16(INTRTXE) | bit);
                 });
-                critical_section::with(|_| w16(INTRTXE, r16(INTRTXE) | bit));
                 IN_ENABLED.fetch_or(bit, Ordering::AcqRel);
             } else {
-                critical_section::with(|_| w16(INTRTXE, r16(INTRTXE) & !bit));
                 IN_ENABLED.fetch_and(!bit, Ordering::AcqRel);
+                indexed(n, || {
+                    w16(INTRTXE, r16(INTRTXE) & !bit);
+                    if r8(TXCSRL) & (TX_PKTRDY | TX_FIFONOTEMPTY) != 0 {
+                        w8(TXCSRL, TX_KEEP | TX_FLUSH);
+                    }
+                });
             }
             IN_WAKERS[n].wake();
         } else {
@@ -681,12 +788,17 @@ impl embassy_usb_driver::Bus for Bus {
                         w8(RXCSRL, RX_KEEP | RX_FLUSH);
                     }
                     w8(RXCSRL, RX_KEEP | RX_CLRDATATOG);
+                    w16(INTRRXE, r16(INTRRXE) | bit);
                 });
-                critical_section::with(|_| w16(INTRRXE, r16(INTRRXE) | bit));
                 OUT_ENABLED.fetch_or(bit, Ordering::AcqRel);
             } else {
-                critical_section::with(|_| w16(INTRRXE, r16(INTRRXE) & !bit));
                 OUT_ENABLED.fetch_and(!bit, Ordering::AcqRel);
+                indexed(n, || {
+                    w16(INTRRXE, r16(INTRRXE) & !bit);
+                    if r8(RXCSRL) & RX_PKTRDY != 0 {
+                        w8(RXCSRL, RX_KEEP | RX_FLUSH);
+                    }
+                });
             }
             OUT_WAKERS[n].wake();
         }
@@ -704,14 +816,10 @@ impl embassy_usb_driver::Bus for Bus {
         is_stalled(ep_addr)
     }
 
-    #[expect(
-        clippy::unused_async_trait_impl,
-        reason = "the trait's signature; the work is synchronous"
-    )]
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
         // Resume signalling for 10 ms (section 5.2).
         w8(POWER, POWER_SOFTCONN | POWER_RESUME);
-        timer::delay_us(10_000);
+        Timer::after_millis(10).await;
         w8(POWER, POWER_SOFTCONN);
         Ok(())
     }

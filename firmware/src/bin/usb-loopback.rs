@@ -46,10 +46,19 @@ async fn reset_watch() {
         embassy_time::Timer::after_millis(20).await;
         ticks += 1;
         if ticks == 10 || ticks.is_multiple_of(100) {
-            let [power, iscr, irqs, resets] = usb::diagnostics();
+            let d = usb::diagnostics();
             writeln!(
                 uart,
-                "usb: 40={power:08x} iscr={iscr:08x} irqs={irqs} resets={resets}"
+                "usb: 40={:08x} iscr={:08x} irqs={} resets={} inits={} session_timeouts={}                  usb_seen={:02x} tx_rx={:08x} storms={}",
+                d.power,
+                d.iscr,
+                d.interrupts,
+                d.resets,
+                d.inits,
+                d.session_timeouts,
+                d.usb_seen,
+                d.last_tx_rx,
+                d.storms
             )
             .ok();
         }

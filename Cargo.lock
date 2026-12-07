@@ -992,6 +992,7 @@ dependencies = [
  "critical-section",
  "embassy-executor",
  "embassy-sync",
+ "embassy-time",
  "embassy-time-driver",
  "embassy-time-queue-utils",
  "embassy-usb-driver",
