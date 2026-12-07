@@ -1,6 +1,7 @@
 # Cargo build output
 /target/
 /tools/sunxi-run/target/
+/tools/usb-loopback/target/
 
 # Downloaded firmware and card images
 /artifacts/

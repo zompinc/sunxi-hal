@@ -29,6 +29,8 @@ pub mod sdio;
 pub mod sha256;
 pub mod timer;
 pub mod uart;
+#[cfg(feature = "usb")]
+pub mod usb;
 pub mod uwe5622;
 pub mod uwe5622_bt;
 pub mod uwe5622_wifi;

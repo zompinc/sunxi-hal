@@ -59,6 +59,8 @@ const SCR_IRQ: u64 = 1 << 1;
 pub enum Interrupt {
     /// The Secure physical timer (`CNTPS`), PPI 13.
     SecurePhysicalTimer = 29,
+    /// The USB0 OTG controller in device mode (MUSB), SPI 25.
+    UsbOtg = 57,
 }
 
 /// Handlers by interrupt ID.
