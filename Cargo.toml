@@ -35,6 +35,12 @@ embassy-time-queue-utils = { version = "0.3.2", optional = true }
 embassy-usb-driver       = { version = "0.3.0", optional = true }
 embassy-sync             = { version = "0.8.0", optional = true }
 embassy-time             = { version = "0.5.1", optional = true }
+# The `net` feature: the UWE5622's Wi-Fi as an embassy-net device, through
+# the same channel embassy's cyw43 uses.
+embassy-net-driver-channel = { version = "0.4.0", optional = true }
+embassy-futures          = { version = "0.1.2", optional = true }
+# The `log` feature: drivers report trouble through the log crate.
+log                      = { version = "0.4", optional = true }
 
 [features]
 default = ["rt"]
@@ -54,6 +60,10 @@ embassy = [
 ]
 # USB0 as a USB device for embassy-usb (`sunxi_hal::usb`).
 usb = ["embassy", "dep:embassy-usb-driver", "dep:embassy-sync", "dep:embassy-time"]
+# The UWE5622's Wi-Fi access point as an embassy-net device
+# (`sunxi_hal::uwe5622_net`).
+net = ["embassy", "dep:embassy-net-driver-channel", "dep:embassy-futures", "dep:embassy-time"]
+log = ["dep:log"]
 
 [lints]
 workspace = true
@@ -97,3 +107,12 @@ embassy-time-driver = { git = "https://github.com/embassy-rs/embassy", rev = "97
 embassy-usb = { git = "https://github.com/embassy-rs/embassy", rev = "97eb4cad9ed36d1f66d243c3ff2519ac68504893" }
 embassy-usb-driver = { git = "https://github.com/embassy-rs/embassy", rev = "97eb4cad9ed36d1f66d243c3ff2519ac68504893" }
 embassy-time-queue-utils = { git = "https://github.com/embassy-rs/embassy", rev = "97eb4cad9ed36d1f66d243c3ff2519ac68504893" }
+embassy-net = { git = "https://github.com/embassy-rs/embassy", rev = "97eb4cad9ed36d1f66d243c3ff2519ac68504893" }
+embassy-net-driver-channel = { git = "https://github.com/embassy-rs/embassy", rev = "97eb4cad9ed36d1f66d243c3ff2519ac68504893" }
+
+# xarxa (embassy-net's IP stack) from the same fork and commit the aa-dongle
+# firmware pins (its DHCP server fix, embassy-rs/xarxa#53). Cargo refuses a
+# patch that points at the URL it replaces, hence the fork's URL.
+[patch."https://github.com/embassy-rs/xarxa"]
+xarxa        = { git = "https://github.com/virzak/xarxa", rev = "e7fa6476b4878c8f9e997246246f3ea3158a9771" }
+xarxa-driver = { git = "https://github.com/virzak/xarxa", rev = "e7fa6476b4878c8f9e997246246f3ea3158a9771" }

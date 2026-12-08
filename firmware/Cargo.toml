@@ -11,7 +11,7 @@ repository = "https://github.com/zompinc/sunxi-hal"
 publish = false
 
 [dependencies]
-sunxi-hal       = { path = "..", features = ["critical-section", "embedded-io", "embassy", "usb"] }
+sunxi-hal       = { path = "..", features = ["critical-section", "embedded-io", "embassy", "usb", "net"] }
 # bt-host: the Bluetooth Classic host stack, not on crates.io yet.
 bt-classic      = { git = "https://github.com/zompinc/bt-classic", rev = "1a5587a2b46e8179559e4efd85d821c4a7ee8160" }
 bt-hci          = { version = "0.11", default-features = false }
@@ -25,6 +25,10 @@ embassy-usb     = { version = "0.6.0", default-features = false, features = ["de
 embassy-sync    = "0.8"
 # wifi-ip: the IP stack over the Wi-Fi access point.
 smoltcp         = { version = "0.14", default-features = false, features = ["medium-ethernet", "proto-ipv4", "socket-udp", "socket-tcp", "auto-icmp-echo-reply"] }
+# wifi-net: embassy-net over the Wi-Fi access point, with the DHCP server
+# the Android Auto app uses, and static storage for its tasks.
+embassy-net     = { version = "0.9.1", features = ["tcp", "tcp-listener", "ipv4", "medium-ethernet", "dhcpv4-server", "icmp-ping-reply"] }
+static_cell     = "2.1.1"
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so

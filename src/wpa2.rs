@@ -39,41 +39,101 @@ pub const TRIES: u8 = 4;
 
 /// The pairwise master key for `passphrase` (8 - 63 characters) on `ssid`:
 /// PBKDF2-HMAC-SHA1 with 4096 rounds. Calls `progress` every 256 rounds:
-/// it takes a while with the caches off, so a program can feed its
-/// watchdog.
-///
-/// # Panics
-///
-/// Never: HMAC takes a key of any length.
+/// it takes a while (about 2 s on the H618), so a program can feed its
+/// watchdog. [`PmkJob`] does the same work in steps, for async code.
 #[must_use]
 pub fn pmk(passphrase: &[u8], ssid: &[u8], mut progress: impl FnMut()) -> [u8; 32] {
-    let key = HmacSha1::new_from_slice(passphrase).expect("HMAC takes any key length");
-    let mut out = [0u8; 40];
-    for (block, chunk) in out.chunks_mut(20).enumerate() {
-        #[expect(clippy::cast_possible_truncation, reason = "2 blocks")]
-        let index = (block as u32 + 1).to_be_bytes();
-        let mut u: [u8; 20] = key
-            .clone()
-            .chain_update(ssid)
-            .chain_update(index)
-            .finalize()
-            .into_bytes()
-            .into();
-        let mut t = u;
-        for round in 1..PSK_ROUNDS {
-            u = key.clone().chain_update(u).finalize().into_bytes().into();
-            for (t, u) in t.iter_mut().zip(u) {
-                *t ^= u;
+    let mut job = PmkJob::new(passphrase, ssid);
+    loop {
+        if let Some(pmk) = job.step(256) {
+            return pmk;
+        }
+        progress();
+    }
+}
+
+/// [`pmk`] in steps: each [`step`](Self::step) runs some of the 8192
+/// HMAC-SHA1 rounds, so an async task can yield between them.
+pub struct PmkJob {
+    key: HmacSha1,
+    ssid_block: [u8; 36],
+    ssid_len: usize,
+    /// The block being computed (0 or 1), the last U and the running XOR.
+    block: usize,
+    round: u32,
+    u: [u8; 20],
+    t: [u8; 20],
+    out: [u8; 40],
+}
+
+impl PmkJob {
+    /// Starts deriving the key for `passphrase` on `ssid` (at most 32
+    /// bytes).
+    ///
+    /// # Panics
+    ///
+    /// If `ssid` is longer than 32 bytes. Never otherwise: HMAC takes a key
+    /// of any length.
+    #[must_use]
+    pub fn new(passphrase: &[u8], ssid: &[u8]) -> Self {
+        assert!(ssid.len() <= 32, "an SSID is at most 32 bytes");
+        let mut ssid_block = [0u8; 36];
+        ssid_block[..ssid.len()].copy_from_slice(ssid);
+        Self {
+            key: HmacSha1::new_from_slice(passphrase).expect("HMAC takes any key length"),
+            ssid_block,
+            ssid_len: ssid.len(),
+            block: 0,
+            round: 0,
+            u: [0; 20],
+            t: [0; 20],
+            out: [0; 40],
+        }
+    }
+
+    /// Runs up to `rounds` rounds; the key once all are done.
+    pub fn step(&mut self, rounds: u32) -> Option<[u8; 32]> {
+        for _ in 0..rounds {
+            if self.block == 2 {
+                break;
             }
-            if round % 256 == 0 {
-                progress();
+            if self.round == 0 {
+                #[expect(clippy::cast_possible_truncation, reason = "2 blocks")]
+                let index = (self.block as u32 + 1).to_be_bytes();
+                self.u = self
+                    .key
+                    .clone()
+                    .chain_update(&self.ssid_block[..self.ssid_len])
+                    .chain_update(index)
+                    .finalize()
+                    .into_bytes()
+                    .into();
+                self.t = self.u;
+            } else {
+                self.u = self
+                    .key
+                    .clone()
+                    .chain_update(self.u)
+                    .finalize()
+                    .into_bytes()
+                    .into();
+                for (t, u) in self.t.iter_mut().zip(self.u) {
+                    *t ^= u;
+                }
+            }
+            self.round += 1;
+            if self.round == PSK_ROUNDS {
+                self.out[20 * self.block..][..20].copy_from_slice(&self.t);
+                self.block += 1;
+                self.round = 0;
             }
         }
-        chunk.copy_from_slice(&t);
+        (self.block == 2).then(|| {
+            let mut pmk = [0u8; 32];
+            pmk.copy_from_slice(&self.out[..32]);
+            pmk
+        })
     }
-    let mut pmk = [0u8; 32];
-    pmk.copy_from_slice(&out[..32]);
-    pmk
 }
 
 /// IEEE 802.11's PRF: HMAC-SHA1 of `label`, a zero byte, `data` and a

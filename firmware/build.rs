@@ -8,7 +8,14 @@ use std::process::Command;
 use nerdbank_gitversioning::{GitContext, GitEngine, VersionOracle};
 
 /// The programs in `src/bin` that run from DRAM rather than SRAM A1.
-const DRAM_PROGRAMS: &[&str] = &["cache-check", "dram-test", "bt-host", "wifi-ap", "wifi-ip"];
+const DRAM_PROGRAMS: &[&str] = &[
+    "cache-check",
+    "dram-test",
+    "bt-host",
+    "wifi-ap",
+    "wifi-ip",
+    "wifi-net",
+];
 
 fn main() {
     let version = nbgv_version().unwrap_or_else(|reason| {

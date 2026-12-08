@@ -36,9 +36,17 @@ const CLOCK_PIN: u8 = 10;
 /// Linux's `mmc-pwrseq-simple` does on this board: reset held while the
 /// 32 kHz clock starts, then released, then 200 ms for the module to wake.
 pub fn power_up() {
+    power_on();
+    timer::delay_us(10_000);
+    gpio::write(Port::G, RESET_PIN, true);
+    timer::delay_us(200_000);
+}
+
+/// [`power_up`] up to the start of the 32 kHz clock, with reset still
+/// held: [`Boot`] does the waits.
+fn power_on() {
     gpio::set_function(Port::G, RESET_PIN, function::OUTPUT);
     gpio::write(Port::G, RESET_PIN, false);
-
     gpio::set_1v8(Port::G);
     for pin in 0..=5 {
         gpio::set_function(Port::G, pin, function::PG_MMC1);
@@ -47,10 +55,6 @@ pub fn power_up() {
     }
     rtc::enable_32k_output();
     gpio::set_function(Port::G, CLOCK_PIN, function::PG_X32KFOUT);
-
-    timer::delay_us(10_000);
-    gpio::write(Port::G, RESET_PIN, true);
-    timer::delay_us(200_000);
 }
 
 /// Reads `buf.len()` bytes of chip memory from `addr`.
@@ -415,62 +419,156 @@ impl From<crate::mmc::Error> for BootError {
 
 /// Powers the module up, loads `firmware` (`wcnmodem.bin`), starts it and
 /// runs the handshake until the firmware is ready for packets. Calls `tick`
-/// now and then, to feed a watchdog. Takes about 2 s, most of it the
-/// firmware write.
+/// now and then, to feed a watchdog. Takes about 1.2 s, most of it the
+/// firmware write. [`Boot`] does the same in steps, for async code.
 ///
 /// # Errors
 ///
 /// See [`BootError`].
 pub fn boot(firmware: &[u8], mut tick: impl FnMut()) -> Result<Sdio, BootError> {
-    use crate::ccu::MmcSource;
-    use crate::mmc::Mmc;
-
-    power_up();
-    let mut mmc = Mmc::new(1);
-    mmc.set_clock(MmcSource::Osc24M, 400_000)?;
-    let mut card = Sdio::init(mmc)?;
-    card.set_4bit()?;
-    card.mmc().set_clock(MmcSource::Osc24M, CLOCK_HZ)?;
-    card.enable_function(1)?;
-    card.set_block_size(1, BLOCK_SIZE)?;
-    let id = read_word(&mut card, CHIP_ID)?;
-    if id & !0xF != 0x2355_B000 {
-        return Err(BootError::WrongChip(id));
-    }
-
-    for (i, chunk) in firmware.chunks(32 * 1024).enumerate() {
-        write(
-            &mut card,
-            LOAD_ADDR + offset(i * 32 * 1024),
-            Addressing::Incrementing,
-            chunk,
-        )?;
+    let mut boot = Boot::new(firmware);
+    loop {
+        match boot.step()? {
+            BootStep::Ready(card) => return Ok(card),
+            BootStep::Wait(us) => timer::delay_us(u64::from(us)),
+            BootStep::Next => {}
+        }
         tick();
     }
-    let reset = read_word(&mut card, CPU_RESET)?;
-    write_word(&mut card, CPU_RESET, reset & !1)?;
+}
 
-    let start = timer::now_us();
-    let mut last = 0;
-    while timer::now_us() - start < 3_000_000 {
-        let sync = read_sync(&mut card)?;
-        last = u32::from_le_bytes([sync[0], sync[1], sync[2], sync[3]]);
-        match last {
-            state::CONFIG_WAITING => write_config(&mut card, CONFIG_POLLED)?,
-            state::VERIFY_WAITING => answer_verify(&mut card, &sync)?,
-            state::READY => {
-                // The card flags waiting packets in CCCR 0x05 once its
-                // function 1 interrupt is enabled; the host polls that.
-                card.write_byte(0, CCCR_INT_ENABLE, 0b11)?;
-                return Ok(card);
+/// What a [`Boot::step`] left to do.
+pub enum BootStep {
+    /// More to do: call [`Boot::step`] again.
+    Next,
+    /// Call [`Boot::step`] again after this many microseconds.
+    Wait(u32),
+    /// The firmware is ready; the card goes to the Wi-Fi and Bluetooth
+    /// drivers.
+    Ready(Sdio),
+}
+
+/// [`boot`] in steps, none longer than one 32 KiB SDIO write (a few ms),
+/// so an async task can yield or sleep between them.
+pub struct Boot<'f> {
+    firmware: &'f [u8],
+    phase: Phase,
+    card: Option<Sdio>,
+}
+
+enum Phase {
+    /// Reset held, the 32 kHz clock running.
+    PowerOn,
+    /// Still in reset, the clock running.
+    Clocked,
+    /// Reset released 200 ms ago: the module is awake.
+    Awake,
+    /// The firmware written up to this chunk.
+    Loading(usize),
+    /// The chip's CPU runs; waiting for the firmware since this time.
+    Starting { since: u64, last: u32 },
+}
+
+/// The firmware goes over in chunks of this size.
+const CHUNK: usize = 32 * 1024;
+
+impl<'f> Boot<'f> {
+    /// Starts a boot with `firmware` (`wcnmodem.bin`). Nothing happens
+    /// before the first [`step`](Self::step).
+    #[must_use]
+    pub fn new(firmware: &'f [u8]) -> Self {
+        Self {
+            firmware,
+            phase: Phase::PowerOn,
+            card: None,
+        }
+    }
+
+    /// Does the next piece of the boot.
+    ///
+    /// # Errors
+    ///
+    /// See [`BootError`]; the boot is over then.
+    ///
+    /// # Panics
+    ///
+    /// If called again after it returned the card.
+    pub fn step(&mut self) -> Result<BootStep, BootError> {
+        use crate::ccu::MmcSource;
+        use crate::mmc::Mmc;
+
+        match self.phase {
+            Phase::PowerOn => {
+                power_on();
+                self.phase = Phase::Clocked;
+                // Reset held while the 32 kHz clock starts.
+                Ok(BootStep::Wait(10_000))
             }
-            _ => {
-                timer::delay_us(20_000);
-                tick();
+            Phase::Clocked => {
+                gpio::write(Port::G, RESET_PIN, true);
+                self.phase = Phase::Awake;
+                Ok(BootStep::Wait(200_000))
+            }
+            Phase::Awake => {
+                let mut mmc = Mmc::new(1);
+                mmc.set_clock(MmcSource::Osc24M, 400_000)?;
+                let mut card = Sdio::init(mmc)?;
+                card.set_4bit()?;
+                card.mmc().set_clock(MmcSource::Osc24M, CLOCK_HZ)?;
+                card.enable_function(1)?;
+                card.set_block_size(1, BLOCK_SIZE)?;
+                let id = read_word(&mut card, CHIP_ID)?;
+                if id & !0xF != 0x2355_B000 {
+                    return Err(BootError::WrongChip(id));
+                }
+                self.card = Some(card);
+                self.phase = Phase::Loading(0);
+                Ok(BootStep::Next)
+            }
+            Phase::Loading(i) => {
+                let card = self.card.as_mut().expect("card set up");
+                if let Some(chunk) = self.firmware.chunks(CHUNK).nth(i) {
+                    write(
+                        card,
+                        LOAD_ADDR + offset(i * CHUNK),
+                        Addressing::Incrementing,
+                        chunk,
+                    )?;
+                    self.phase = Phase::Loading(i + 1);
+                } else {
+                    let reset = read_word(card, CPU_RESET)?;
+                    write_word(card, CPU_RESET, reset & !1)?;
+                    self.phase = Phase::Starting {
+                        since: timer::now_us(),
+                        last: 0,
+                    };
+                }
+                Ok(BootStep::Next)
+            }
+            Phase::Starting { since, last } => {
+                if timer::now_us() - since >= 3_000_000 {
+                    return Err(BootError::NotReady(last));
+                }
+                let card = self.card.as_mut().expect("card set up");
+                let sync = read_sync(card)?;
+                let state = u32::from_le_bytes([sync[0], sync[1], sync[2], sync[3]]);
+                self.phase = Phase::Starting { since, last: state };
+                match state {
+                    state::CONFIG_WAITING => write_config(card, CONFIG_POLLED)?,
+                    state::VERIFY_WAITING => answer_verify(card, &sync)?,
+                    state::READY => {
+                        // The card flags waiting packets in CCCR 0x05 once
+                        // its function 1 interrupt is enabled; the host polls
+                        // that.
+                        card.write_byte(0, CCCR_INT_ENABLE, 0b11)?;
+                        return Ok(BootStep::Ready(self.card.take().expect("card set up")));
+                    }
+                    _ => return Ok(BootStep::Wait(20_000)),
+                }
+                Ok(BootStep::Next)
             }
         }
     }
-    Err(BootError::NotReady(last))
 }
 
 /// Receives every packet the chip has waiting, if it flags any, and hands

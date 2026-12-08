@@ -337,6 +337,20 @@ version = "0.1.2"
 source = "git+https://github.com/embassy-rs/embassy?rev=97eb4cad9ed36d1f66d243c3ff2519ac68504893#97eb4cad9ed36d1f66d243c3ff2519ac68504893"
 
 [[package]]
+name = "embassy-net"
+version = "0.9.1"
+source = "git+https://github.com/embassy-rs/embassy?rev=97eb4cad9ed36d1f66d243c3ff2519ac68504893#97eb4cad9ed36d1f66d243c3ff2519ac68504893"
+dependencies = [
+ "document-features",
+ "embassy-sync",
+ "embassy-time",
+ "embedded-io-async",
+ "heapless",
+ "xarxa",
+ "xarxa-driver",
+]
+
+[[package]]
 name = "embassy-net-driver-channel"
 version = "0.4.0"
 source = "git+https://github.com/embassy-rs/embassy?rev=97eb4cad9ed36d1f66d243c3ff2519ac68504893#97eb4cad9ed36d1f66d243c3ff2519ac68504893"
@@ -984,6 +998,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
+name = "static_cell"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0530892bb4fa575ee0da4b86f86c667132a94b74bb72160f58ee5a4afec74c23"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
 name = "sunxi-hal"
 version = "0.1.0"
 dependencies = [
@@ -991,6 +1014,8 @@ dependencies = [
  "aes-kw",
  "critical-section",
  "embassy-executor",
+ "embassy-futures",
+ "embassy-net-driver-channel",
  "embassy-sync",
  "embassy-time",
  "embassy-time-driver",
@@ -999,6 +1024,7 @@ dependencies = [
  "embedded-io",
  "embedded-io-async",
  "hmac",
+ "log",
  "sha1",
 ]
 
@@ -1011,11 +1037,13 @@ dependencies = [
  "bt-hci-serial",
  "embassy-executor",
  "embassy-futures",
+ "embassy-net",
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
  "nerdbank-gitversioning",
  "smoltcp",
+ "static_cell",
  "sunxi-hal",
 ]
 
@@ -1292,9 +1320,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "xarxa"
+version = "0.1.0"
+source = "git+https://github.com/virzak/xarxa?rev=e7fa6476b4878c8f9e997246246f3ea3158a9771#e7fa6476b4878c8f9e997246246f3ea3158a9771"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "critical-section",
+ "document-features",
+ "heapless",
+ "xarxa-driver",
+]
+
+[[package]]
 name = "xarxa-driver"
 version = "0.1.0"
-source = "git+https://github.com/embassy-rs/xarxa?rev=b13f21360587d4e021c9798a49e7a0d36468f693#b13f21360587d4e021c9798a49e7a0d36468f693"
+source = "git+https://github.com/virzak/xarxa?rev=e7fa6476b4878c8f9e997246246f3ea3158a9771#e7fa6476b4878c8f9e997246246f3ea3158a9771"
 dependencies = [
  "document-features",
 ]
