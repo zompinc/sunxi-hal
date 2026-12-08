@@ -3,13 +3,17 @@
 //! itself (Microsoft OS 2.0 descriptors). `tools/usb-loopback` on the PC
 //! sends data and checks what comes back.
 //!
+//! When the PC sends [`REENUMERATE`], the device leaves the bus, waits
+//! 300 ms and comes back as a new device, alternating between high and full
+//! speed: the re-enumeration an Android Open Accessory does.
+//!
 //! VID:PID 1209:0001 is pid.codes' test ID, for development only.
 
 #![no_std]
 #![no_main]
 
 use core::fmt::Write;
-use embassy_futures::join::join;
+use embassy_futures::select::select;
 use embassy_usb::driver::{Endpoint, EndpointIn, EndpointOut, Speed};
 use embassy_usb::msos::{self, windows_version};
 use embassy_usb::{Builder, Config, EndpointOptions, UsbDeviceSpeed};
@@ -19,6 +23,9 @@ sunxi_hal::entry!(main);
 
 /// Lets Windows programs find the interface; generated for this program.
 const DEVICE_INTERFACE_GUIDS: &[&str] = &["{6E0A2E5C-8F1B-4C57-9A3E-2B7D41C9F0A6}"];
+/// A transfer that asks the device to re-enumerate; `tools/usb-loopback`
+/// sends the same bytes.
+const REENUMERATE: &[u8] = b"sunxi-hal: re-enumerate";
 
 fn main() -> ! {
     let mut uart = Uart0::new(115_200);
@@ -68,19 +75,35 @@ async fn reset_watch() {
 
 #[embassy_executor::task]
 async fn device() {
+    let mut high = true;
+    loop {
+        run(high).await;
+        writeln!(Uart0::steal(), "off the bus").ok();
+        embassy_time::Timer::after_millis(300).await;
+        high = !high;
+    }
+}
+
+/// Runs the device at high speed (or full speed) until the PC asks it to
+/// re-enumerate; returning drops it, which takes it off the bus.
+async fn run(high: bool) {
     let mut config = Config::new(0x1209, 0x0001);
     config.manufacturer = Some("Zomp");
     config.product = Some("sunxi-hal usb-loopback");
     config.serial_number = Some(env!("FIRMWARE_VERSION"));
     config.max_packet_size_0 = 64;
-    config.max_speed = UsbDeviceSpeed::High;
+    config.max_speed = if high {
+        UsbDeviceSpeed::High
+    } else {
+        UsbDeviceSpeed::Full
+    };
 
     let mut config_descriptor = [0; 256];
     let mut bos_descriptor = [0; 256];
     let mut msos_descriptor = [0; 256];
     let mut control_buf = [0; 64];
     let mut builder = Builder::new(
-        usb::Driver::new(Speed::High),
+        usb::Driver::new(if high { Speed::High } else { Speed::Full }),
         config,
         &mut config_descriptor,
         &mut bos_descriptor,
@@ -109,12 +132,21 @@ async fn device() {
         let mut buf = [0; 4096];
         loop {
             out_ep.wait_enabled().await;
-            writeln!(uart, "configured").ok();
+            writeln!(
+                uart,
+                "configured ({} speed)",
+                if high { "high" } else { "full" }
+            )
+            .ok();
             let mut transfers = 0u32;
             loop {
                 let Ok(n) = out_ep.read_transfer(&mut buf).await else {
                     break;
                 };
+                if &buf[..n] == REENUMERATE {
+                    writeln!(uart, "re-enumerating after {transfers} transfers").ok();
+                    return;
+                }
                 if in_ep.write_transfer(&buf[..n], true).await.is_err() {
                     break;
                 }
@@ -126,7 +158,7 @@ async fn device() {
             writeln!(uart, "disabled after {transfers} transfers").ok();
         }
     };
-    join(device.run(), echo).await;
+    select(device.run(), echo).await;
 }
 
 #[panic_handler]

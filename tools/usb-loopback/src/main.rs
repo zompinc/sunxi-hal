@@ -1,6 +1,8 @@
 //! Talks to the board's `usb-loopback` program over USB: sends transfers of
 //! sizes around the 64- and 512-byte packet boundaries, checks each comes back
-//! unchanged, then measures throughput.
+//! unchanged, then measures throughput. Then it asks the device to
+//! re-enumerate a few times, checking each time that the device leaves the
+//! bus, comes back, and echoes again.
 //!
 //! ```text
 //! cargo run --release            (in tools/usb-loopback)
@@ -19,6 +21,11 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 /// The device's receive buffer: a transfer this long ends without a short
 /// packet.
 const DEVICE_BUF: usize = 4096;
+/// The transfer that asks the device to re-enumerate; the board's
+/// usb-loopback matches the same bytes.
+const REENUMERATE: &[u8] = b"sunxi-hal: re-enumerate";
+/// Re-enumerations to check.
+const CYCLES: usize = 6;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -99,8 +106,29 @@ fn pattern(len: usize, seed: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 7 + seed * 13) as u8).collect()
 }
 
-fn run() -> Result<()> {
-    let mut usb = Loopback::open()?;
+/// Whether the device is on the bus.
+fn present() -> Result<bool> {
+    Ok(nusb::list_devices()
+        .wait()
+        .map_err(|e| format!("listing USB devices: {e}"))?
+        .any(|d| d.vendor_id() == VID && d.product_id() == PID))
+}
+
+/// Waits up to `limit` for the device to be on the bus (or off it).
+fn wait_for(on: bool, limit: Duration) -> Result<Duration> {
+    let start = Instant::now();
+    while present()? != on {
+        if start.elapsed() > limit {
+            let state = if on { "back" } else { "off the bus" };
+            return Err(format!("device not {state} after {limit:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(start.elapsed())
+}
+
+/// Echoes transfers of sizes around the packet boundaries.
+fn check_sizes(usb: &mut Loopback) -> Result<()> {
     let sizes = [
         1, 2, 63, 64, 65, 127, 128, 500, 511, 512, 513, 1000, 1023, 1024, 1025, 4095, DEVICE_BUF,
     ];
@@ -116,6 +144,12 @@ fn run() -> Result<()> {
         }
         println!("{len:>5} bytes: ok");
     }
+    Ok(())
+}
+
+fn run() -> Result<()> {
+    let mut usb = Loopback::open()?;
+    check_sizes(&mut usb)?;
     // About 32 MiB each way: long enough to show a sustained rate.
     let rounds = 8192;
     let start = Instant::now();
@@ -129,6 +163,19 @@ fn run() -> Result<()> {
     #[expect(clippy::cast_precision_loss, reason = "a rate")]
     let mbit = (rounds * DEVICE_BUF) as f64 * 8.0 / secs / 1e6;
     println!("{rounds} x {DEVICE_BUF} bytes each way in {secs:.2} s: {mbit:.1} Mbit/s each way");
+    for cycle in 1..=CYCLES {
+        usb.send(REENUMERATE)?;
+        drop(usb);
+        let off = wait_for(false, Duration::from_secs(3))?;
+        let back = wait_for(true, Duration::from_secs(10))?;
+        println!(
+            "re-enumeration {cycle}: off the bus after {} ms, back {} ms later",
+            off.as_millis(),
+            back.as_millis()
+        );
+        usb = Loopback::open()?;
+        check_sizes(&mut usb)?;
+    }
     Ok(())
 }
 
