@@ -10,6 +10,7 @@ use nerdbank_gitversioning::{GitContext, GitEngine, VersionOracle};
 /// The programs in `src/bin` that run from DRAM rather than SRAM A1.
 const DRAM_PROGRAMS: &[&str] = &[
     "cache-check",
+    "rng-check",
     "dram-test",
     "bt-host",
     "wifi-ap",
