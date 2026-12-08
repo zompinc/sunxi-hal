@@ -14,7 +14,7 @@ use crate::{timer, uwe5622};
 /// The transmit channel for HCI.
 const CHANNEL_TX: u8 = 3;
 /// The receive channel for HCI.
-const CHANNEL_RX: u8 = 17;
+pub(crate) const CHANNEL_RX: u8 = 17;
 
 /// H4 packet types.
 pub mod h4 {
@@ -29,21 +29,24 @@ pub mod h4 {
 }
 
 /// HCI event codes the init code looks for.
-mod event {
+pub(crate) mod event {
     pub const COMMAND_COMPLETE: u8 = 0x0E;
     pub const COMMAND_STATUS: u8 = 0x0F;
 }
 
 /// The vendor commands of the init, in the order they are sent.
-const VENDOR_PSKEY: u16 = 0xFCA0;
-const VENDOR_RF: u16 = 0xFCA2;
-const VENDOR_ENABLE: u16 = 0xFCA1;
+pub(crate) const VENDOR_PSKEY: u16 = 0xFCA0;
+pub(crate) const VENDOR_RF: u16 = 0xFCA2;
+pub(crate) const VENDOR_ENABLE: u16 = 0xFCA1;
+/// The enable command's parameters: mode 0 (dual: BR/EDR and LE), then
+/// 1 = enable.
+pub(crate) const ENABLE_DUAL: [u8; 3] = [0, 0, 1];
 
 /// How long a command may take to complete.
-const COMMAND_TIMEOUT_US: u64 = 5_000_000;
+pub(crate) const COMMAND_TIMEOUT_US: u64 = 5_000_000;
 /// The largest H4 packet kept while it arrives: an ACL header and 1021
 /// bytes of data, as Linux's tty path allows.
-const MAX_H4: usize = 1026;
+pub(crate) const MAX_H4: usize = 1026;
 
 /// Why a Bluetooth operation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,15 +85,15 @@ impl From<bt_ini::Error> for Error {
 
 /// Cuts H4 packets out of the receive byte stream. A packet may arrive in
 /// pieces, and one FIFO packet may hold several.
-struct H4Stream {
+pub(crate) struct H4Stream {
     buf: [u8; MAX_H4],
     len: usize,
     /// Bytes dropped because they could not start a packet.
-    dropped: usize,
+    pub(crate) dropped: usize,
 }
 
 impl H4Stream {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             buf: [0; MAX_H4],
             len: 0,
@@ -100,7 +103,7 @@ impl H4Stream {
 
     /// Appends `data` and hands each complete packet, type byte first, to
     /// `on_packet`.
-    fn feed(&mut self, mut data: &[u8], on_packet: &mut impl FnMut(&[u8])) {
+    pub(crate) fn feed(&mut self, mut data: &[u8], on_packet: &mut impl FnMut(&[u8])) {
         while !data.is_empty() {
             let take = data.len().min(self.buf.len() - self.len);
             self.buf[self.len..self.len + take].copy_from_slice(&data[..take]);
@@ -183,20 +186,7 @@ impl Bluetooth {
     ///
     /// If the transfer fails, or [`Error::TooLong`].
     pub fn send(&mut self, kind: u8, packet: &[u8]) -> Result<(), Error> {
-        let mut payload = [0u8; uwe5622::MAX_PAYLOAD];
-        let n = 1 + packet.len();
-        // Commands and ACL get 1 to 4 zero bytes, as Linux sends them.
-        let len = match kind {
-            h4::COMMAND | h4::ACL => n + 4 - n % 4,
-            _ => n,
-        };
-        if len > payload.len() {
-            return Err(Error::TooLong);
-        }
-        payload[0] = kind;
-        payload[1..n].copy_from_slice(packet);
-        uwe5622::send(&mut self.card, CHANNEL_TX, &payload[..len])?;
-        Ok(())
+        send_h4(&mut self.card, kind, packet)
     }
 
     /// Hands each HCI packet the controller has sent (type byte first) to
@@ -257,29 +247,12 @@ impl Bluetooth {
         let start = timer::now_us();
         let mut got = None;
         while timer::now_us() - start < COMMAND_TIMEOUT_US {
-            self.poll(|p| {
-                let status = match p {
-                    // 04 0E len ncmd opcode(2) status ...
-                    [h4::EVENT, event::COMMAND_COMPLETE, _, _, a, b, rest @ ..]
-                        if u16::from_le_bytes([*a, *b]) == opcode =>
-                    {
-                        Some(rest.first().copied().unwrap_or(0))
-                    }
-                    // 04 0F len status ncmd opcode(2)
-                    [h4::EVENT, event::COMMAND_STATUS, _, status, _, a, b, ..]
-                        if u16::from_le_bytes([*a, *b]) == opcode =>
-                    {
-                        Some(*status)
-                    }
-                    _ => None,
-                };
-                match status {
-                    Some(status) if got.is_none() => {
-                        reply[..p.len()].copy_from_slice(p);
-                        got = Some((p.len(), status));
-                    }
-                    _ => on_other(p),
+            self.poll(|p| match command_status(p, opcode) {
+                Some(status) if got.is_none() => {
+                    reply[..p.len()].copy_from_slice(p);
+                    got = Some((p.len(), status));
                 }
+                _ => on_other(p),
             })?;
             if let Some((len, status)) = got {
                 if status != 0 {
@@ -312,9 +285,60 @@ impl Bluetooth {
         let mut reply = [0u8; 258];
         self.command(VENDOR_PSKEY, &pskey, &mut reply, &mut on_other)?;
         self.command(VENDOR_RF, &rf, &mut reply, &mut on_other)?;
-        // Mode 0 (dual: BR/EDR and LE), then 1 = enable.
-        self.command(VENDOR_ENABLE, &[0, 0, 1], &mut reply, &mut on_other)?;
+        self.command(VENDOR_ENABLE, &ENABLE_DUAL, &mut reply, &mut on_other)?;
         Ok(())
+    }
+}
+
+/// Sends an H4 packet of type `kind` on the Bluetooth channel: `packet`
+/// is the HCI packet without the type byte.
+pub(crate) fn send_h4(card: &mut Sdio, kind: u8, packet: &[u8]) -> Result<(), Error> {
+    let mut payload = [0u8; uwe5622::MAX_PAYLOAD];
+    let n = 1 + packet.len();
+    // Commands and ACL get 1 to 4 zero bytes, as Linux sends them.
+    let len = match kind {
+        h4::COMMAND | h4::ACL => n + 4 - n % 4,
+        _ => n,
+    };
+    if len > payload.len() {
+        return Err(Error::TooLong);
+    }
+    payload[0] = kind;
+    payload[1..n].copy_from_slice(packet);
+    uwe5622::send(card, CHANNEL_TX, &payload[..len])?;
+    Ok(())
+}
+
+/// Whether H4 packet `p` (type byte first) answers command `opcode`: its
+/// status if it is that command's Command Complete or Command Status.
+pub(crate) fn command_status(p: &[u8], opcode: u16) -> Option<u8> {
+    match p {
+        // 04 0E len ncmd opcode(2) status ...
+        [h4::EVENT, event::COMMAND_COMPLETE, _, _, a, b, rest @ ..]
+            if u16::from_le_bytes([*a, *b]) == opcode =>
+        {
+            Some(rest.first().copied().unwrap_or(0))
+        }
+        // 04 0F len status ncmd opcode(2)
+        [h4::EVENT, event::COMMAND_STATUS, _, status, _, a, b, ..]
+            if u16::from_le_bytes([*a, *b]) == opcode =>
+        {
+            Some(*status)
+        }
+        _ => None,
+    }
+}
+
+/// The length of the H4 packet that starts `p`, once its header is there;
+/// 1 for a byte that is not an H4 type.
+#[cfg(feature = "embedded-io")]
+pub(crate) fn h4_len(p: &[u8]) -> Option<usize> {
+    match *p.first()? {
+        h4::COMMAND | h4::SCO => p.get(3).map(|&len| 4 + usize::from(len)),
+        h4::ACL => p
+            .get(3..5)
+            .map(|n| 5 + usize::from(u16::from_le_bytes([n[0], n[1]]))),
+        _ => Some(1),
     }
 }
 
@@ -359,15 +383,7 @@ impl H4Port {
     /// The length of the H4 packet whose start is buffered, once its header
     /// is complete.
     fn tx_packet_len(&self) -> Option<usize> {
-        let p = &self.tx[..self.tx_len];
-        match *p.first()? {
-            h4::COMMAND => p.get(3).map(|&len| 4 + usize::from(len)),
-            h4::ACL => p
-                .get(3..5)
-                .map(|n| 5 + usize::from(u16::from_le_bytes([n[0], n[1]]))),
-            h4::SCO => p.get(3).map(|&len| 4 + usize::from(len)),
-            _ => Some(1),
-        }
+        h4_len(&self.tx[..self.tx_len])
     }
 
     /// Moves what the chip has sent into the receive queue.

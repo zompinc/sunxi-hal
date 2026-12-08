@@ -21,6 +21,15 @@
 //! }
 //! ```
 //!
+//! [`new_with_bluetooth`] also brings up the chip's Bluetooth controller
+//! on the same runner, since both share the one SDIO bus, and returns its
+//! HCI byte stream ([`Hci`]) for a bt-hci host such as bt-classic:
+//!
+//! ```ignore
+//! let (device, hci, runner) = uwe5622_net::new_with_bluetooth(state, config, bluetooth);
+//! let transport: SerialTransport<NoopRawMutex, _, _> = SerialTransport::new(hci, hci);
+//! ```
+//!
 //! Bring-up takes about 3.5 s (the chip's boot and the WPA2 key), in steps
 //! of a few milliseconds, so other tasks keep running meanwhile; USB
 //! enumeration, for one, needs answers within milliseconds. The chip is
@@ -30,12 +39,15 @@
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::{Either3, select3};
 use embassy_net_driver_channel as ch;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::pipe::Pipe;
 use embassy_time::Timer;
 
 use crate::timer;
 use crate::uwe5622::{self, AtError, Boot, BootError, BootStep};
+use crate::uwe5622_bt::{self, H4Stream, MAX_H4, h4};
 use crate::uwe5622_wifi::{self, Error, MAX_FRAME, Message, Wifi, event, kind};
 use crate::wifi_ini::Ini;
 use crate::wpa2::{self, GroupKey, Handshake, PmkJob, Rng, Step};
@@ -91,6 +103,7 @@ pub struct Config<'a> {
 /// can wait each way.
 pub struct State<const N_RX: usize, const N_TX: usize> {
     ch: ch::State<N_RX, N_TX>,
+    bt: BtPipes,
 }
 
 impl<const N_RX: usize, const N_TX: usize> State<N_RX, N_TX> {
@@ -99,6 +112,10 @@ impl<const N_RX: usize, const N_TX: usize> State<N_RX, N_TX> {
     pub const fn new() -> Self {
         Self {
             ch: ch::State::new(),
+            bt: BtPipes {
+                rx: Pipe::new(),
+                tx: Pipe::new(),
+            },
         }
     }
 }
@@ -120,13 +137,115 @@ pub fn new<'a, const N_RX: usize, const N_TX: usize>(
         ch::driver::HardwareAddress::Ethernet([0; 6]),
         MAX_FRAME,
     );
-    (device, Runner { ch, config })
+    (
+        device,
+        Runner {
+            ch,
+            config,
+            bt: None,
+        },
+    )
+}
+
+/// As [`new`], and also brings up the chip's Bluetooth controller: the
+/// returned [`Hci`] is its H4 byte stream, for a bt-hci host such as
+/// bt-classic (through `bt_hci_serial::SerialTransport`). Wi-Fi and
+/// Bluetooth share the chip's one SDIO bus, so the runner serves both.
+///
+/// The controller is ready once the access point is up and the vendor
+/// init is done (about 200 ms more); until then what the host writes
+/// waits. If the runner has to boot the chip again, the controller starts
+/// over from reset and the host must too: [`stats`]' `bt_resets` counts
+/// those.
+pub fn new_with_bluetooth<'a, const N_RX: usize, const N_TX: usize>(
+    state: &'a mut State<N_RX, N_TX>,
+    config: Config<'a>,
+    bluetooth: Bluetooth<'a>,
+) -> (NetDriver<'a>, Hci<'a>, Runner<'a>) {
+    let State { ch: ch_state, bt } = state;
+    let (ch, device) = ch::new(
+        ch_state,
+        ch::driver::HardwareAddress::Ethernet([0; 6]),
+        MAX_FRAME,
+    );
+    let pipes: &'a BtPipes = bt;
+    (
+        device,
+        Hci(pipes),
+        Runner {
+            ch,
+            config,
+            bt: Some((bluetooth, pipes)),
+        },
+    )
+}
+
+/// The Bluetooth controller's setup, for [`new_with_bluetooth`]: the
+/// vendor init's `.ini` files and the address.
+pub struct Bluetooth<'a> {
+    /// `bt_configure_pskey.ini`'s text.
+    pub pskey_ini: &'a str,
+    /// `bt_configure_rf.ini`'s text.
+    pub rf_ini: &'a str,
+    /// The BD address, least significant byte first, as HCI has it.
+    pub bd_addr: [u8; 6],
+}
+
+/// Received H4 bytes the host has not read yet: a few ACL packets.
+const BT_RX: usize = 4096;
+/// H4 bytes the host has written and the runner not sent yet.
+const BT_TX: usize = 2048;
+
+type BtPipe<const N: usize> = Pipe<CriticalSectionRawMutex, N>;
+
+struct BtPipes {
+    /// Controller to host.
+    rx: BtPipe<BT_RX>,
+    /// Host to controller.
+    tx: BtPipe<BT_TX>,
+}
+
+/// The Bluetooth controller as an H4 byte stream (`embedded-io-async`
+/// `Read` and `Write`). Copies are ends of the same stream, so one can
+/// read while another writes.
+#[derive(Clone, Copy)]
+pub struct Hci<'a>(&'a BtPipes);
+
+impl embedded_io_async::ErrorType for Hci<'_> {
+    type Error = core::convert::Infallible;
+}
+
+impl embedded_io_async::Read for Hci<'_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        Ok(self.0.rx.read(buf).await)
+    }
+}
+
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "flush has nothing to wait for; write does"
+)]
+impl embedded_io_async::Write for Hci<'_> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        Ok(self.0.tx.write(buf).await)
+    }
+
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// Drives the chip: see the module documentation.
 pub struct Runner<'a> {
     ch: ch::Runner<'a>,
     config: Config<'a>,
+    bt: Option<(Bluetooth<'a>, &'a BtPipes)>,
 }
 
 /// Counters for a program to log.
@@ -151,6 +270,16 @@ pub struct Stats {
     pub polls: u32,
     /// See `polls`.
     pub poll_us: u64,
+    /// HCI packets from the controller passed to the host, and those
+    /// dropped because the host had not read the earlier ones.
+    pub bt_rx: u32,
+    /// See `bt_rx`.
+    pub bt_rx_dropped: u32,
+    /// HCI packets sent to the controller.
+    pub bt_tx: u32,
+    /// Times the controller came up: 1, plus one for each time the runner
+    /// booted the chip again.
+    pub bt_resets: u32,
 }
 
 static RX: AtomicU32 = AtomicU32::new(0);
@@ -162,6 +291,10 @@ static REJECTED: AtomicU32 = AtomicU32::new(0);
 static FAILURES: AtomicU32 = AtomicU32::new(0);
 static POLLS: AtomicU32 = AtomicU32::new(0);
 static POLL_US: AtomicU64 = AtomicU64::new(0);
+static BT_RX_COUNT: AtomicU32 = AtomicU32::new(0);
+static BT_RX_DROPPED: AtomicU32 = AtomicU32::new(0);
+static BT_TX_COUNT: AtomicU32 = AtomicU32::new(0);
+static BT_RESETS: AtomicU32 = AtomicU32::new(0);
 
 /// The counters so far.
 #[must_use]
@@ -176,6 +309,10 @@ pub fn stats() -> Stats {
         failures: FAILURES.load(Ordering::Relaxed),
         polls: POLLS.load(Ordering::Relaxed),
         poll_us: POLL_US.load(Ordering::Relaxed),
+        bt_rx: BT_RX_COUNT.load(Ordering::Relaxed),
+        bt_rx_dropped: BT_RX_DROPPED.load(Ordering::Relaxed),
+        bt_tx: BT_TX_COUNT.load(Ordering::Relaxed),
+        bt_resets: BT_RESETS.load(Ordering::Relaxed),
     }
 }
 
@@ -190,6 +327,13 @@ enum Failure {
     Boot(BootError),
     At(AtError),
     Wifi(Error),
+    Bluetooth(uwe5622_bt::Error),
+}
+
+impl From<uwe5622_bt::Error> for Failure {
+    fn from(e: uwe5622_bt::Error) -> Self {
+        Self::Bluetooth(e)
+    }
 }
 
 impl From<AtError> for Failure {
@@ -274,11 +418,16 @@ impl Runner<'_> {
         self.ch
             .set_hardware_address(ch::driver::HardwareAddress::Ethernet(info.mac));
         self.ch.set_link_state(ch::driver::LinkState::Up);
+        let mut bt = match &self.bt {
+            Some((setup, pipes)) => Some(BtLink::new(setup, pipes)?),
+            None => None,
+        };
 
         // Both of `receive`'s callbacks add to it.
         let events = RefCell::new(Events::default());
         loop {
             let mut busy = false;
+            let mut bt_busy = false;
             let ch = &mut self.ch;
             let poll_start = timer::now_us();
             wifi.receive(
@@ -291,8 +440,19 @@ impl Runner<'_> {
                     }
                 },
                 |m| events.borrow_mut().note(&m),
-                |_| {},
+                |p| {
+                    if let Some(bt) = bt.as_mut()
+                        && p.channel == uwe5622_bt::CHANNEL_RX
+                    {
+                        bt_busy = true;
+                        bt.receive(p.payload);
+                    }
+                },
             )?;
+            busy |= bt_busy;
+            if let Some(bt) = bt.as_mut() {
+                busy |= bt.run(wifi.card())?;
+            }
             count(&POLLS);
             POLL_US.fetch_add(timer::now_us() - poll_start, Ordering::Relaxed);
             if let Some(security) = security.as_mut() {
@@ -313,13 +473,205 @@ impl Runner<'_> {
                 embassy_futures::yield_now().await;
                 continue;
             }
-            // Idle: wait for the stack to send, or for the next look at the
-            // chip.
-            let wait = select(self.ch.tx(), Timer::after_micros(IDLE_US)).await;
-            if let Either::First(frame) = wait {
-                send(&mut wifi, ctx, &frame)?;
+            idle(&mut self.ch, &mut wifi, ctx, bt.as_mut()).await?;
+        }
+    }
+}
+
+/// Waits for the stack or the Bluetooth host to send, or for the next look
+/// at the chip.
+async fn idle(
+    ch: &mut ch::Runner<'_>,
+    wifi: &mut Wifi,
+    ctx: u8,
+    mut bt: Option<&mut BtLink<'_>>,
+) -> Result<(), Failure> {
+    let mut bytes = [0u8; 64];
+    let pipes = bt.as_ref().filter(|bt| bt.ready()).map(|bt| bt.pipes);
+    let host = async {
+        match pipes {
+            Some(pipes) => pipes.tx.read(&mut bytes).await,
+            None => core::future::pending().await,
+        }
+    };
+    match select3(ch.tx(), host, Timer::after_micros(IDLE_US)).await {
+        Either3::First(frame) => send(wifi, ctx, &frame)?,
+        Either3::Second(n) => {
+            if let Some(bt) = bt.as_mut() {
+                bt.write(wifi.card(), &bytes[..n])?;
             }
         }
+        Either3::Third(()) => {}
+    }
+    Ok(())
+}
+
+/// The Bluetooth side of the runner: the vendor init, then HCI packets
+/// between the chip and the host's pipes.
+struct BtLink<'a> {
+    pipes: &'a BtPipes,
+    /// The vendor init's commands; `step` is the next to complete, and
+    /// `INIT_STEPS` once the controller is ready.
+    pskey: [u8; crate::bt_ini::PSKEY_LEN],
+    rf: [u8; crate::bt_ini::RF_LEN],
+    step: usize,
+    /// When the current init command went out.
+    sent_us: Option<u64>,
+    /// A failed init command: its opcode and status.
+    failed: Option<(u16, u8)>,
+    stream: H4Stream,
+    /// The host's packet being gathered.
+    out: [u8; MAX_H4],
+    out_len: usize,
+}
+
+const INIT_STEPS: usize = 3;
+
+impl<'a> BtLink<'a> {
+    fn new(setup: &Bluetooth<'_>, pipes: &'a BtPipes) -> Result<Self, uwe5622_bt::Error> {
+        // After a reboot of the chip, what the host wrote for the
+        // controller that is gone means nothing to this one. The first
+        // time, it is the host's first command, waiting for the init.
+        if BT_RESETS.load(Ordering::Relaxed) > 0 {
+            pipes.rx.clear();
+            pipes.tx.clear();
+        }
+        Ok(Self {
+            pipes,
+            pskey: crate::bt_ini::pskey(setup.pskey_ini, setup.bd_addr)?,
+            rf: crate::bt_ini::rf(setup.rf_ini)?,
+            step: 0,
+            sent_us: None,
+            failed: None,
+            stream: H4Stream::new(),
+            out: [0; MAX_H4],
+            out_len: 0,
+        })
+    }
+
+    fn ready(&self) -> bool {
+        self.step == INIT_STEPS
+    }
+
+    fn command(&self) -> (u16, &[u8]) {
+        match self.step {
+            0 => (uwe5622_bt::VENDOR_PSKEY, &self.pskey),
+            1 => (uwe5622_bt::VENDOR_RF, &self.rf),
+            _ => (uwe5622_bt::VENDOR_ENABLE, &uwe5622_bt::ENABLE_DUAL),
+        }
+    }
+
+    /// Takes a channel 17 payload: during the init, the answers to its
+    /// commands; then whole HCI packets for the host.
+    fn receive(&mut self, payload: &[u8]) {
+        let Self {
+            pipes,
+            step,
+            sent_us,
+            failed,
+            stream,
+            ..
+        } = self;
+        let opcode = match *step {
+            0 => uwe5622_bt::VENDOR_PSKEY,
+            1 => uwe5622_bt::VENDOR_RF,
+            _ => uwe5622_bt::VENDOR_ENABLE,
+        };
+        stream.feed(payload, &mut |packet| {
+            if *step < INIT_STEPS {
+                match uwe5622_bt::command_status(packet, opcode) {
+                    Some(0) => {
+                        *step += 1;
+                        *sent_us = None;
+                    }
+                    Some(status) => *failed = Some((opcode, status)),
+                    None => {}
+                }
+                return;
+            }
+            // Whole packets or none, so the host's stream stays in step.
+            if pipes.rx.free_capacity() >= packet.len() && pipes.rx.try_write(packet).is_ok() {
+                count(&BT_RX_COUNT);
+            } else {
+                count(&BT_RX_DROPPED);
+            }
+        });
+    }
+
+    /// Sends the next init command when it is due, or the host's packets
+    /// once the controller is ready. Whether it did anything.
+    fn run(&mut self, card: &mut crate::sdio::Sdio) -> Result<bool, uwe5622_bt::Error> {
+        if let Some((opcode, status)) = self.failed {
+            return Err(uwe5622_bt::Error::Status(opcode, status));
+        }
+        if self.ready() {
+            let mut bytes = [0u8; 256];
+            let mut any = false;
+            while let Ok(n) = self.pipes.tx.try_read(&mut bytes) {
+                self.write(card, &bytes[..n])?;
+                any = true;
+            }
+            return Ok(any);
+        }
+        let now = timer::now_us();
+        match self.sent_us {
+            Some(at) if now - at > uwe5622_bt::COMMAND_TIMEOUT_US => {
+                Err(uwe5622_bt::Error::Timeout(self.command().0))
+            }
+            Some(_) => Ok(false),
+            None => {
+                let (opcode, params) = self.command();
+                let mut packet = [0u8; 3 + 255];
+                let [lo, hi] = opcode.to_le_bytes();
+                let len = u8::try_from(params.len()).map_err(|_| uwe5622_bt::Error::TooLong)?;
+                packet[..3].copy_from_slice(&[lo, hi, len]);
+                packet[3..3 + params.len()].copy_from_slice(params);
+                uwe5622_bt::send_h4(card, h4::COMMAND, &packet[..3 + params.len()])?;
+                self.sent_us = Some(now);
+                if self.step == INIT_STEPS - 1 {
+                    // Counted when the enable goes out: from here on the
+                    // host talks to a fresh controller.
+                    count(&BT_RESETS);
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    /// Gathers what the host wrote into H4 packets and sends each once it
+    /// is whole.
+    fn write(
+        &mut self,
+        card: &mut crate::sdio::Sdio,
+        mut bytes: &[u8],
+    ) -> Result<(), uwe5622_bt::Error> {
+        while !bytes.is_empty() {
+            let want = uwe5622_bt::h4_len(&self.out[..self.out_len])
+                .unwrap_or(self.out_len + 1)
+                .min(MAX_H4);
+            let take = (want - self.out_len).min(bytes.len());
+            self.out[self.out_len..self.out_len + take].copy_from_slice(&bytes[..take]);
+            self.out_len += take;
+            bytes = &bytes[take..];
+            let Some(len) = uwe5622_bt::h4_len(&self.out[..self.out_len]) else {
+                continue;
+            };
+            if self.out_len < len.min(MAX_H4) {
+                continue;
+            }
+            let kind = self.out[0];
+            self.out_len = 0;
+            match kind {
+                h4::COMMAND | h4::ACL | h4::SCO if len <= MAX_H4 => {
+                    uwe5622_bt::send_h4(card, kind, &self.out[1..len])?;
+                    count(&BT_TX_COUNT);
+                }
+                // Too long for the controller, or not an H4 type: drop it
+                // rather than send junk.
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 

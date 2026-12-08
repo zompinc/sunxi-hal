@@ -353,20 +353,20 @@ struct Backlog {
     lost: u32,
 }
 
-/// How many messages the backlog keeps, and how long each may be.
+/// How many packets the backlog keeps, and how long each may be.
 const BACKLOG: usize = 8;
 const BACKLOG_BYTES: usize = 2048;
 
 impl Backlog {
-    fn push(&mut self, m: &Message<'_>) {
-        if self.count == BACKLOG || m.bytes.len() > BACKLOG_BYTES {
+    fn push(&mut self, p: uwe5622::Packet<'_>) {
+        if self.count == BACKLOG || p.payload.len() > BACKLOG_BYTES {
             self.lost += 1;
             return;
         }
         let i = self.count;
-        self.bytes[i][..m.bytes.len()].copy_from_slice(m.bytes);
-        self.lens[i] = m.bytes.len();
-        self.channels[i] = m.channel;
+        self.bytes[i][..p.payload.len()].copy_from_slice(p.payload);
+        self.lens[i] = p.payload.len();
+        self.channels[i] = p.channel;
         self.count += 1;
     }
 }
@@ -525,7 +525,10 @@ impl Wifi {
                 ..
             } = &mut *self;
             uwe5622::poll(card, rx, |packet| {
+                // Packets on other channels (Bluetooth) wait for
+                // `receive` too.
                 let Some(m) = message(packet) else {
+                    backlog.push(packet);
                     return;
                 };
                 link.note(&m);
@@ -541,7 +544,7 @@ impl Wifi {
                 } else if let Some(on_other) = on_other.as_mut() {
                     on_other(m);
                 } else {
-                    backlog.push(&m);
+                    backlog.push(packet);
                 }
             })?;
             if let Some((ctx, status, n)) = got {
@@ -823,7 +826,7 @@ impl Wifi {
         &mut self,
         mut on_frame: impl FnMut(RxFrame<'_>),
         mut on_message: impl FnMut(Message<'_>),
-        on_other: impl FnMut(uwe5622::Packet<'_>),
+        mut on_other: impl FnMut(uwe5622::Packet<'_>),
     ) -> Result<(), Error> {
         let mut dispatch = |m: Message<'_>| {
             if m.kind == kind::RX_DATA && m.channel == CHANNEL_DATA {
@@ -847,15 +850,16 @@ impl Wifi {
                 channel: b.channels[i],
                 payload: &b.bytes[i][..b.lens[i]],
             };
-            if let Some(m) = message(packet) {
-                dispatch(m);
+            match message(packet) {
+                Some(m) => dispatch(m),
+                None => on_other(packet),
             }
         }
         self.backlog.count = 0;
         self.poll(dispatch, on_other)
     }
 
-    /// Messages lost because the backlog was full while the driver waited
+    /// Packets lost because the backlog was full while the driver waited
     /// for one of its own commands.
     #[must_use]
     pub fn backlog_lost(&self) -> u32 {
