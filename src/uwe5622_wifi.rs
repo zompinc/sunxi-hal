@@ -1290,8 +1290,10 @@ fn special(frame: &[u8]) -> bool {
 }
 
 /// Builds an AP's beacon template for `START_AP`: SSID `ssid` (visible),
-/// address `mac`, `channel` (2.4 GHz), beacon interval 100 TU, 802.11b and
-/// 802.11g rates. With an `rsn` element (such as
+/// address `mac`, `channel`, beacon interval 100 TU. On 2.4 GHz (channels
+/// 1 - 14) it offers 802.11b and 802.11g rates; on 5 GHz (36 and up) the
+/// OFDM rates, with no ERP element. The firmware adds 802.11n and 802.11ac
+/// itself: stations join at HT or VHT rates. With an `rsn` element (such as
 /// [`wpa2::RSN_ELEMENT`](crate::wpa2::RSN_ELEMENT)) the network is
 /// protected: the Privacy bit is set and the element goes in the tail;
 /// without one it is open. Returns the template's length in `out`.
@@ -1317,25 +1319,37 @@ pub fn beacon(out: &mut [u8], mac: [u8; 6], ssid: &[u8], channel: u8, rsn: Optio
     // ESS, short preamble, short slot time, and Privacy with RSN.
     put(&[0; 8]);
     put(&100u16.to_le_bytes());
+    let five = channel >= 36;
     let privacy = if rsn.is_some() { 0x0010 } else { 0 };
-    put(&(0x0421u16 | privacy).to_le_bytes());
+    // Short preamble only on 2.4 GHz, where 802.11b stations may be.
+    let preamble = if five { 0 } else { 0x0020 };
+    put(&(0x0401u16 | preamble | privacy).to_le_bytes());
     // SSID, with the hidden-SSID byte (0: visible) counted in its length.
     #[expect(clippy::cast_possible_truncation, reason = "at most 32, checked")]
     put(&[0, ssid.len() as u8 + 1]);
     put(ssid);
     put(&[0]);
-    // Supported rates: 1, 2, 5.5 and 11 Mb/s basic; 6, 9, 12, 18.
-    put(&[1, 8, 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24]);
-    // DS Parameter Set, TIM (DTIM count 0, period 1), ERP.
+    if five {
+        // Supported rates: 6, 12 and 24 Mb/s basic; 9, 18, 36, 48, 54.
+        put(&[1, 8, 0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C]);
+    } else {
+        // Supported rates: 1, 2, 5.5 and 11 Mb/s basic; 6, 9, 12, 18.
+        put(&[1, 8, 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24]);
+    }
+    // DS Parameter Set, TIM (DTIM count 0, period 1), and on 2.4 GHz ERP.
     put(&[3, 1, channel]);
     put(&[5, 4, 0, 1, 0, 0]);
-    put(&[42, 1, 0]);
+    if !five {
+        put(&[42, 1, 0]);
+    }
     // RSN, in element ID order.
     if let Some(rsn) = rsn {
         put(rsn);
     }
-    // Extended supported rates: 24, 36, 48, 54.
-    put(&[50, 4, 0x30, 0x48, 0x60, 0x6C]);
+    if !five {
+        // Extended supported rates: 24, 36, 48, 54.
+        put(&[50, 4, 0x30, 0x48, 0x60, 0x6C]);
+    }
     n
 }
 

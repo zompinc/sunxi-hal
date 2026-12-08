@@ -65,6 +65,16 @@ pub const RX_BUF_ALIGN: usize = 4;
 /// 20 dBm. The `rules` for [`Config`] when no country is set.
 pub const WORLD_2G: [u32; 7] = [2_402_000, 2_482_000, 40_000, 600, 2000, 0, 0];
 
+/// Canada's 5 GHz band 1 (U-NII-1), channels 36 - 48, as Linux's
+/// regulatory database gives it: 5150 - 5250 MHz at 80 MHz, 23 dBm,
+/// indoors only. With [`WORLD_2G`] and country `*b"CA"`, the `rules` for a
+/// 5 GHz access point; the world domain has no 5 GHz channel an access
+/// point may start on.
+pub const CA_5G_1: [u32; 7] = [5_150_000, 5_250_000, 80_000, 0, 2300, 0, 0];
+/// Canada's 5 GHz band 3 (U-NII-3), channels 149 - 165: 5725 - 5850 MHz at
+/// 80 MHz, 30 dBm.
+pub const CA_5G_3: [u32; 7] = [5_725_000, 5_850_000, 80_000, 0, 3000, 0, 0];
+
 /// How long to wait for an answer before an EAPOL message goes again.
 const EAPOL_RETRY_US: u64 = 1_000_000;
 /// 802.11 reason code 15: 4-way handshake timeout.
@@ -86,7 +96,10 @@ pub struct Config<'a> {
     pub ssid: &'a [u8],
     /// The WPA2 passphrase (8 - 63 characters); `None` for an open network.
     pub passphrase: Option<&'a [u8]>,
-    /// The 2.4 GHz channel, 1 - 13.
+    /// The channel: 1 - 13 on 2.4 GHz, or on 5 GHz one the `rules` allow
+    /// an access point on, such as 36 - 48 or 149 - 165 (not the radar
+    /// channels 52 - 144, which need radar detection). On 5 GHz stations
+    /// join at 802.11ac rates, and Bluetooth has 2.4 GHz to itself.
     pub channel: u8,
     /// The regulatory country, such as `*b"00"` (world).
     pub country: [u8; 2],

@@ -1,6 +1,6 @@
 //! The UWE5622's Wi-Fi access point through embassy-net, as the Android
 //! Auto app will use it: `uwe5622_net` starts the WPA2 network `sunxi-hal`
-//! (passphrase `sunxi-hal-wpa2`), and embassy-net runs at 10.0.0.1 with
+//! (passphrase `sunxi-hal-wpa2`) on 5 GHz channel 36, and embassy-net runs at 10.0.0.1 with
 //! its DHCP server. For throughput tests, TCP port 5001 takes and discards
 //! whatever a client sends, and port 5002 sends to a client as fast as it
 //! can; the board logs the rates.
@@ -26,7 +26,7 @@ use embassy_net::wire::{EthernetAddress, HardwareAddress, IpCidr, Ipv4Addr};
 use embassy_net::{Stack, StackStorage, StaticPool};
 use embassy_time::{Duration, Instant, Timer};
 use static_cell::{ConstStaticCell, StaticCell};
-use sunxi_hal::uwe5622_net::{self, Config, RX_BUF_ALIGN, RX_BUF_SIZE, WORLD_2G};
+use sunxi_hal::uwe5622_net::{self, CA_5G_1, Config, RX_BUF_ALIGN, RX_BUF_SIZE, WORLD_2G};
 use sunxi_hal::{embassy, timer, uart::Uart0, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
@@ -37,7 +37,9 @@ const WIFI_INI: usize = 0x4120_0000;
 
 const SSID: &[u8] = b"sunxi-hal";
 const PASSPHRASE: &[u8] = b"sunxi-hal-wpa2";
-const CHANNEL: u8 = 6;
+/// 5 GHz, as the dongle runs: Canada's band 1 (see `CA_5G_1`).
+const CHANNEL: u8 = 36;
+const COUNTRY: [u8; 2] = *b"CA";
 /// The board's address; stations get 10.0.0.2 - 10.0.0.9.
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 const LEASES: (Ipv4Addr, Ipv4Addr) = (Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 9));
@@ -121,8 +123,8 @@ async fn start(spawner: Spawner) {
         ssid: SSID,
         passphrase: Some(PASSPHRASE),
         channel: CHANNEL,
-        country: *b"00",
-        rules: &[WORLD_2G],
+        country: COUNTRY,
+        rules: &[WORLD_2G, CA_5G_1],
         seed,
     };
     let (device, runner) = uwe5622_net::new(STATE.init(uwe5622_net::State::new()), config);
