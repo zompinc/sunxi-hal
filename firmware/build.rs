@@ -16,6 +16,7 @@ const DRAM_PROGRAMS: &[&str] = &[
     "wifi-ap",
     "wifi-ip",
     "wifi-net",
+    "wifi-bt",
 ];
 
 fn main() {

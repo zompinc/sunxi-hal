@@ -62,7 +62,7 @@ embassy = [
 usb = ["embassy", "dep:embassy-usb-driver", "dep:embassy-sync", "dep:embassy-time"]
 # The UWE5622's Wi-Fi access point as an embassy-net device
 # (`sunxi_hal::uwe5622_net`).
-net = ["embassy", "dep:embassy-net-driver-channel", "dep:embassy-futures", "dep:embassy-time"]
+net = ["embassy", "embedded-io", "dep:embassy-net-driver-channel", "dep:embassy-futures", "dep:embassy-sync", "dep:embassy-time"]
 log = ["dep:log"]
 
 [lints]
