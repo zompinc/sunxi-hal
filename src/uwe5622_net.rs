@@ -35,7 +35,7 @@ use embassy_net_driver_channel as ch;
 use embassy_time::Timer;
 
 use crate::timer;
-use crate::uwe5622::{Boot, BootError, BootStep};
+use crate::uwe5622::{self, AtError, Boot, BootError, BootStep};
 use crate::uwe5622_wifi::{self, Error, MAX_FRAME, Message, Wifi, event, kind};
 use crate::wifi_ini::Ini;
 use crate::wpa2::{self, GroupKey, Handshake, PmkJob, Rng, Step};
@@ -188,7 +188,14 @@ fn count(counter: &AtomicU32) {
 #[expect(dead_code, reason = "read only through Debug, for the log")]
 enum Failure {
     Boot(BootError),
+    At(AtError),
     Wifi(Error),
+}
+
+impl From<AtError> for Failure {
+    fn from(e: AtError) -> Self {
+        Self::At(e)
+    }
 }
 
 impl From<BootError> for Failure {
@@ -229,7 +236,13 @@ impl Runner<'_> {
     /// Boots the chip, starts the access point and moves frames until
     /// something fails.
     async fn serve(&mut self, pmk: Option<&[u8; 32]>) -> Result<(), Failure> {
-        let card = boot(self.config.firmware).await?;
+        let mut card = boot(self.config.firmware).await?;
+        // Until told otherwise the firmware sends its binary log, 1424
+        // bytes every 17 ms, which the runner would only read and drop
+        // (docs/uwe5622-protocol.md section 9). A few milliseconds.
+        let mut buf = [0u8; 2 * uwe5622::BLOCK_SIZE as usize];
+        let mut text = [0u8; 16];
+        uwe5622::at(&mut card, "at+armlog=0", &mut buf, &mut text, |_| {})?;
         let mut wifi = Wifi::new(card);
         let c = &self.config;
         let info = wifi.bring_up(&c.ini, c.country, c.rules, |_| {})?;
