@@ -51,9 +51,10 @@ Access codes, as the Mentor guide defines them [M 3.1]: `rw` read/write; `r` rea
 
 The wiki also lists EPINFO 0x78, RAMINFO 0x79, LINKINFO 0x7A, VPLEN 0x7B, HS_EOF1 0x7C, FS_EOF1 0x7D, LS_EOF1 0x7E. Neither our H616 dump nor the wiki's own A20 dump agrees with that; see section 3.3. A driver does not need them, except RAMINFO to size the FIFO RAM (open question 4).
 
-Interrupt status registers clear on read [M 3.2.3, 3.2.4, 3.2.7]:
+Interrupt status registers:
 
-- INTRTX, INTRRX and INTRUSB clear **all** their bits when read. A flag is lost if anything other than the interrupt handler reads them, including a debug register dump. A 32-bit read at 0x44 reads and clears INTRTX and INTRRX together.
+- **On the H616 they are write-1-to-clear, not clear-on-read** (measured 2026-12-07): a handler that only read INTRUSB took Suspend 20 000 times in 100 ms, with interrupts stopped from reaching any task; writing the value read back to INTRUSB, INTRTX and INTRRX ended it. The Mentor guide's core clears them on read [M 3.2.3, 3.2.4, 3.2.7]. Read each once in the handler and write back what was read, which clears only the flags seen.
+- Reading them may still clear them, so a debug dump can lose a flag: read them only in the handler.
 - Status bits are set whether or not their enable bit is set; the enable only controls whether the interrupt line asserts [M 3.2.5]. (The FEL dump shows SOF pending while SOF was not enabled [H].)
 - The line stays asserted while an enabled flag is pending, so configure GIC ID 57 as level-sensitive.
 
@@ -625,11 +626,11 @@ Allwinner-specific (from the measurements, not the guide):
 
 Numbered for reference from the text above.
 
-1. **Where is FADDR?** Candidate: byte 0x98 with INDEX = 0 (read 0x05 under FEL; 0 for other indexes, so it may be an indexed register, perhaps a multipoint address register, rather than FADDR).
+1. **Where is FADDR?** _Answered (2026-12-07): byte 0x98 with INDEX = 0. Writing the address there after SET_ADDRESS's status stage (6.4), Windows went on to configure the device._ Candidate: byte 0x98 with INDEX = 0 (read 0x05 under FEL; 0 for other indexes, so it may be an indexed register, perhaps a multipoint address register, rather than FADDR).
    - Under FEL: unplug and replug to get a new address; read 0x98 (INDEX = 0) and compare with the address the PC shows (Linux: `lsusb` device number; Windows: USBView "Device Address"). If it tracks, it is the address.
    - In our driver: after SET_ADDRESS, write the candidate (6.4). Right: the host continues with GET_DESCRIPTOR and SET_CONFIGURATION. Wrong: the host reports that the device does not accept the address.
    - Check indexing: write 0x98 with INDEX = 1, read back with INDEX = 0 and 1.
-1. **Where are the FIFO ports?** Candidate 0x00 + 4n (A20 dump, section 3.3). Test: on the first EP0 interrupt after connect, read COUNT0 (expect 8) and 8 bytes from 0x00. The first SETUP from any host is GET_DESCRIPTOR(device): `80 06 00 01 00 00 xx 00`. Then confirm IN: the host must receive the device descriptor. Then confirm 32-bit access: read the same SETUP as two words and compare.
+1. **Where are the FIFO ports?** _Answered for byte access (2026-12-07): 0x00 + 4n; SETUP reads, descriptors and bulk transfers of 1-4096 bytes all came through intact. 32-bit access is still to try._ Candidate 0x00 + 4n (A20 dump, section 3.3). Test: on the first EP0 interrupt after connect, read COUNT0 (expect 8) and 8 bytes from 0x00. The first SETUP from any host is GET_DESCRIPTOR(device): `80 06 00 01 00 00 xx 00`. Then confirm IN: the host must receive the device descriptor. Then confirm 32-bit access: read the same SETUP as two words and compare.
 1. **Where is TESTMODE?** Not needed for a device driver, except for high-speed compliance test modes. Leave open.
 1. **Where are CONFIGDATA, EPINFO and RAMINFO on H616?** Read 0xC0-0xCF after the controller reset (init step 2). Expect DynFIFO = 1 in CONFIGDATA, 0x55 in EPINFO, and RAMINFO bits 3:0 = log2 of the RAM's 32-bit word count. If 0xC0-0xCF reads zero, try 0x78-0x7F. Also: after reset INTRTXE/INTRRXE read 0x003F/0x003E if there are 5 endpoint pairs.
 1. **What does a bus reset clear?** Configure an endpoint, let the host reset the bus (re-plug or a host-side port reset), then read TXMAXP, RXMAXP, TXCSRH, the FIFO registers and INTRTXE/INTRRXE.

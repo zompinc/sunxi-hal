@@ -49,7 +49,7 @@ async fn reset_watch() {
             let d = usb::diagnostics();
             writeln!(
                 uart,
-                "usb: 40={:08x} iscr={:08x} irqs={} resets={} inits={} session_timeouts={}                  usb_seen={:02x} tx_rx={:08x} storms={}",
+                "usb: 40={:08x} iscr={:08x} irqs={} resets={} inits={} session_timeouts={} usb_seen={:02x} tx_rx={:08x} storms={} nonzero={}",
                 d.power,
                 d.iscr,
                 d.interrupts,
@@ -58,7 +58,8 @@ async fn reset_watch() {
                 d.session_timeouts,
                 d.usb_seen,
                 d.last_tx_rx,
-                d.storms
+                d.storms,
+                d.usb_nonzero
             )
             .ok();
         }

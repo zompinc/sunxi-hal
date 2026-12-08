@@ -67,8 +67,8 @@ const TXFIFOSZ: usize = BASE + 0x90;
 const TXFIFOADD: usize = BASE + 0x92;
 const RXFIFOSZ: usize = BASE + 0x94;
 const RXFIFOADD: usize = BASE + 0x96;
-/// The device address, with INDEX 0 (open question 1 in the spec: FEL left
-/// its address there).
+/// The device address, with INDEX 0 (open question 1 in the spec, settled
+/// on the board).
 const FADDR: usize = BASE + 0x98;
 /// The port controller's ISCR (section 2.5).
 const ISCR: usize = BASE + 0x400;
@@ -134,7 +134,7 @@ fn w16(addr: usize, value: u16) {
     // SAFETY: as for `r16`.
     unsafe { core::ptr::write_volatile(addr as *mut u16, value) }
 }
-/// Endpoint `n`'s FIFO data port (open question 2: 0x00 + 4n).
+/// Endpoint `n`'s FIFO data port (open question 2, settled on the board).
 fn fifo(n: usize) -> usize {
     BASE + 4 * n
 }
@@ -189,6 +189,8 @@ static SESSION_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
 /// Every `INTRUSB` value seen, OR-ed, and the last `INTRTX | INTRRX << 16`.
 static USB_SEEN: AtomicU8 = AtomicU8::new(0);
 static LAST_TX_RX: AtomicU32 = AtomicU32::new(0);
+/// Interrupts whose `INTRUSB` read was not zero.
+static USB_NONZERO: AtomicU32 = AtomicU32::new(0);
 /// The interrupt storm guard: interrupts in the current 100 ms window.
 static WINDOW_START_US: AtomicU64 = AtomicU64::new(0);
 static WINDOW_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -218,6 +220,8 @@ pub struct Diagnostics {
     pub last_tx_rx: u32,
     /// Times the storm guard turned the interrupt off.
     pub storms: u32,
+    /// Interrupts whose `INTRUSB` read was not zero.
+    pub usb_nonzero: u32,
 }
 
 /// The controller's state, for bring-up.
@@ -233,6 +237,7 @@ pub fn diagnostics() -> Diagnostics {
         usb_seen: USB_SEEN.load(Ordering::Relaxed),
         last_tx_rx: LAST_TX_RX.load(Ordering::Relaxed),
         storms: STORMS.load(Ordering::Relaxed),
+        usb_nonzero: USB_NONZERO.load(Ordering::Relaxed),
     }
 }
 
@@ -274,10 +279,17 @@ fn on_interrupt() {
         STORMS.fetch_add(1, Ordering::Relaxed);
         irq::disable(irq::Interrupt::UsbOtg);
     }
-    // Read each status register once: reading clears it (section 2.1).
     let seen = r8(INTRUSB);
     let tx = r16(INTRTX);
     let rx = r16(INTRRX);
+    // On the H616 they clear by writing 1, not on read as the Mentor
+    // guide says: write back what was read (section 2.1).
+    w8(INTRUSB, seen);
+    w16(INTRTX, tx);
+    w16(INTRRX, rx);
+    if seen != 0 {
+        USB_NONZERO.fetch_add(1, Ordering::Relaxed);
+    }
     USB_SEEN.fetch_or(seen, Ordering::Relaxed);
     LAST_TX_RX.store(u32::from(tx) | u32::from(rx) << 16, Ordering::Relaxed);
     // SOF and the rest latch whether enabled or not.
