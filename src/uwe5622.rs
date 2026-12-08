@@ -273,20 +273,107 @@ pub const CHANNEL_AT_REPLY: u8 = 13;
 /// If the transfer fails, or [`sdio::Error::BadLength`] for an empty or
 /// oversized payload.
 pub fn send(card: &mut Sdio, channel: u8, payload: &[u8]) -> Result<(), sdio::Error> {
-    if payload.is_empty() || payload.len() > MAX_PAYLOAD {
-        return Err(sdio::Error::BadLength);
-    }
     // Header, payload padded to a word, end-of-frame, then zeros to whole
     // blocks: at most 4 + 1676 + 4 bytes, so three blocks.
-    let mut frame = [0u8; 3 * BLOCK_SIZE as usize];
-    let len = u32::try_from(payload.len()).map_err(|_| sdio::Error::BadLength)?;
-    let header = (u32::from(channel & 0xF) << 24) | (len << 7);
-    frame[..4].copy_from_slice(&header.to_le_bytes());
-    frame[4..4 + payload.len()].copy_from_slice(payload);
-    let end = 4 + payload.len().next_multiple_of(4);
-    frame[end..end + 4].copy_from_slice(&END_OF_FRAME.to_le_bytes());
-    let total = (end + 4).next_multiple_of(usize::from(BLOCK_SIZE));
-    card.write(1, FIFO, Addressing::Fixed, &frame[..total])
+    let mut batch = TxBatch::<{ 3 * BLOCK_SIZE as usize }>::new();
+    if !batch.push(channel, payload)? {
+        return Err(sdio::Error::BadLength);
+    }
+    batch.send(card)
+}
+
+/// Packets gathered for one FIFO write (protocol section 4.2): each one's
+/// header, payload and pad to a word, then end-of-frame and zeros to whole
+/// blocks. `N`, the buffer, is whole blocks.
+pub struct TxBatch<const N: usize> {
+    buf: [u8; N],
+    /// Bytes of packets so far.
+    bytes: usize,
+    count: usize,
+}
+
+impl<const N: usize> TxBatch<N> {
+    /// The most packets one write may carry.
+    pub const MAX_PACKETS: usize = 100;
+
+    /// An empty batch.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            buf: [0; N],
+            bytes: 0,
+            count: 0,
+        }
+    }
+
+    /// The packets gathered.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Whether no packet is gathered.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Whether a packet of `len` payload bytes would still fit.
+    #[must_use]
+    pub fn fits(&self, len: usize) -> bool {
+        let end = self.bytes + 4 + len.next_multiple_of(4);
+        self.count < Self::MAX_PACKETS && (end + 4).next_multiple_of(usize::from(BLOCK_SIZE)) <= N
+    }
+
+    /// Adds a packet on transmit channel `channel`; false, adding nothing,
+    /// if it does not fit.
+    ///
+    /// # Errors
+    ///
+    /// [`sdio::Error::BadLength`] for an empty or oversized payload.
+    pub fn push(&mut self, channel: u8, payload: &[u8]) -> Result<bool, sdio::Error> {
+        if payload.is_empty() || payload.len() > MAX_PAYLOAD {
+            return Err(sdio::Error::BadLength);
+        }
+        if !self.fits(payload.len()) {
+            return Ok(false);
+        }
+        let len = u32::try_from(payload.len()).map_err(|_| sdio::Error::BadLength)?;
+        let header = (u32::from(channel & 0xF) << 24) | (len << 7);
+        let at = self.bytes;
+        self.buf[at..at + 4].copy_from_slice(&header.to_le_bytes());
+        self.buf[at + 4..at + 4 + payload.len()].copy_from_slice(payload);
+        let end = at + 4 + payload.len().next_multiple_of(4);
+        self.buf[at + 4 + payload.len()..end].fill(0);
+        self.bytes = end;
+        self.count += 1;
+        Ok(true)
+    }
+
+    /// Writes the packets gathered, if any, in one transfer and empties
+    /// the batch, whether or not the write succeeds.
+    ///
+    /// # Errors
+    ///
+    /// If the transfer fails.
+    pub fn send(&mut self, card: &mut Sdio) -> Result<(), sdio::Error> {
+        if self.count == 0 {
+            return Ok(());
+        }
+        let end = self.bytes;
+        self.buf[end..end + 4].copy_from_slice(&END_OF_FRAME.to_le_bytes());
+        let total = (end + 4).next_multiple_of(usize::from(BLOCK_SIZE));
+        self.buf[end + 4..total].fill(0);
+        self.bytes = 0;
+        self.count = 0;
+        card.write(1, FIFO, Addressing::Fixed, &self.buf[..total])
+    }
+}
+
+impl<const N: usize> Default for TxBatch<N> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// What a receive read's last 8 bytes report.
