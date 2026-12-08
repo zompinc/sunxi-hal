@@ -15,9 +15,8 @@
 #![no_main]
 
 use core::fmt::Write;
-use core::slice;
 use sunxi_hal::uwe5622_wifi::{self, Error, Message, Wifi, event, kind};
-use sunxi_hal::{block_on, memlog::MemLog, timer, uwe5622, watchdog, wifi_ini};
+use sunxi_hal::{block_on, memlog::MemLog, sunxi_run, timer, uwe5622, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
 
@@ -45,8 +44,10 @@ fn main() -> ! {
     }
 }
 
+#[allow(unsafe_code)]
 fn run(log: &mut MemLog) -> Result<(), Error> {
-    let card = match uwe5622::boot(data(FIRMWARE), watchdog::feed) {
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let card = match uwe5622::boot(unsafe { sunxi_run::data(FIRMWARE) }, watchdog::feed) {
         Ok(card) => card,
         Err(e) => {
             writeln!(log, "WIFI AP FAILED: boot {e:?}").ok();
@@ -75,7 +76,9 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
         }
     }
 
-    let ini = wifi_ini::parse(core::str::from_utf8(data(WIFI_INI)).unwrap_or(""));
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let ini =
+        wifi_ini::parse(core::str::from_utf8(unsafe { sunxi_run::data(WIFI_INI) }).unwrap_or(""));
     block_on(wifi.download_ini(&ini, &mut other))?;
     writeln!(
         log,
@@ -224,18 +227,6 @@ fn report(log: &mut MemLog, m: Message<'_>) {
             )
             .ok();
         }
-    }
-}
-
-/// A file sunxi-run put in DRAM at `addr`.
-#[allow(unsafe_code)]
-fn data(addr: usize) -> &'static [u8] {
-    // SAFETY: sunxi-run's `--data` wrote the length and then that many
-    // bytes at `addr`, in DRAM that U-Boot's SPL set up; nothing writes
-    // there while this program runs.
-    unsafe {
-        let len = core::ptr::read_volatile(addr as *const u32) as usize;
-        slice::from_raw_parts((addr + 4) as *const u8, len)
     }
 }
 

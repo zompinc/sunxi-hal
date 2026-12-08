@@ -17,7 +17,6 @@
 #![no_main]
 
 use core::fmt::Write;
-use core::slice;
 use smoltcp::iface::{Config, Interface, SocketSet, SocketStorage};
 use smoltcp::phy::{self, DeviceCapabilities, Medium};
 use smoltcp::socket::{tcp, udp};
@@ -25,7 +24,7 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, IpAddress, IpCidr, Ipv4Address};
 use sunxi_hal::uwe5622_wifi::{self, Error, MAX_FRAME, Message, Wifi, event, kind};
 use sunxi_hal::wpa2::{self, GroupKey, Handshake, Rng, Step};
-use sunxi_hal::{block_on, memlog::MemLog, mmu, timer, uwe5622, watchdog, wifi_ini};
+use sunxi_hal::{block_on, memlog::MemLog, mmu, sunxi_run, timer, uwe5622, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
 
@@ -188,9 +187,11 @@ type Started = (Wifi, u8, [u8; 6], Option<Security>);
 
 /// Boots the chip and starts the AP, or `None` if the firmware did not
 /// boot.
+#[allow(unsafe_code)]
 fn start(log: &mut MemLog) -> Result<Option<Started>, Error> {
     let mut rng = Rng::new(&timer::ticks().to_le_bytes());
-    let card = match uwe5622::boot(data(FIRMWARE), watchdog::feed) {
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let card = match uwe5622::boot(unsafe { sunxi_run::data(FIRMWARE) }, watchdog::feed) {
         Ok(card) => card,
         Err(e) => {
             writeln!(log, "WIFI IP FAILED: boot {e:?}").ok();
@@ -203,7 +204,9 @@ fn start(log: &mut MemLog) -> Result<Option<Started>, Error> {
     if let Err(e) = uwe5622::at(wifi.card(), "at+armlog=0", &mut buf, &mut text, |_| {}) {
         writeln!(log, "at+armlog=0: {e:?}").ok();
     }
-    let ini = wifi_ini::parse(core::str::from_utf8(data(WIFI_INI)).unwrap_or(""));
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let ini =
+        wifi_ini::parse(core::str::from_utf8(unsafe { sunxi_run::data(WIFI_INI) }).unwrap_or(""));
     let info = block_on(wifi.bring_up(&ini, *b"00", &[WORLD_2G], |_| {}))?;
     let ctx = block_on(wifi.open_ap(info.mac, |_| {}))?;
     // The boot's length varies with the SDIO transfers: mix it in.
@@ -984,18 +987,6 @@ fn report(log: &mut MemLog, m: Message<'_>) {
             )
             .ok();
         }
-    }
-}
-
-/// A file sunxi-run put in DRAM at `addr`.
-#[allow(unsafe_code)]
-fn data(addr: usize) -> &'static [u8] {
-    // SAFETY: sunxi-run's `--data` wrote the length and then that many
-    // bytes at `addr`, in DRAM that U-Boot's SPL set up; nothing writes
-    // there while this program runs.
-    unsafe {
-        let len = core::ptr::read_volatile(addr as *const u32) as usize;
-        slice::from_raw_parts((addr + 4) as *const u8, len)
     }
 }
 

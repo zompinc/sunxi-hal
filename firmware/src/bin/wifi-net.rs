@@ -17,7 +17,6 @@
 #![no_main]
 
 use core::fmt::Write;
-use core::slice;
 
 use embassy_executor::Spawner;
 use embassy_net::iface::dhcpv4_server::DhcpServerConfig;
@@ -27,7 +26,7 @@ use embassy_net::{Stack, StackStorage, StaticPool};
 use embassy_time::{Duration, Instant, Timer};
 use static_cell::{ConstStaticCell, StaticCell};
 use sunxi_hal::uwe5622_net::{self, CA_5G_1, Config, RX_BUF_ALIGN, RX_BUF_SIZE, WORLD_2G};
-use sunxi_hal::{embassy, timer, uart::Uart0, watchdog, wifi_ini};
+use sunxi_hal::{embassy, sunxi_run, timer, uart::Uart0, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
 
@@ -111,14 +110,18 @@ async fn console() {
     }
 }
 
+#[allow(unsafe_code)]
 #[embassy_executor::task]
 async fn start(spawner: Spawner) {
     let mut uart = Uart0::steal();
-    let ini = wifi_ini::parse(core::str::from_utf8(data(WIFI_INI)).unwrap_or(""));
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let ini =
+        wifi_ini::parse(core::str::from_utf8(unsafe { sunxi_run::data(WIFI_INI) }).unwrap_or(""));
     let mut seed = [0u8; 32];
     seed[..8].copy_from_slice(&timer::ticks().to_le_bytes());
     let config = Config {
-        firmware: data(FIRMWARE),
+        // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+        firmware: unsafe { sunxi_run::data(FIRMWARE) },
         ini,
         ssid: SSID,
         passphrase: Some(PASSPHRASE),
@@ -298,18 +301,6 @@ struct Mbit(u64);
 impl core::fmt::Display for Mbit {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}.{:02} Mbit/s", self.0 / 100, self.0 % 100)
-    }
-}
-
-/// A file sunxi-run put in DRAM at `addr`.
-#[allow(unsafe_code)]
-fn data(addr: usize) -> &'static [u8] {
-    // SAFETY: sunxi-run's `--data` wrote the length and then that many
-    // bytes at `addr`, in DRAM that U-Boot's SPL set up; nothing writes
-    // there while this program runs.
-    unsafe {
-        let len = core::ptr::read_volatile(addr as *const u32) as usize;
-        slice::from_raw_parts((addr + 4) as *const u8, len)
     }
 }
 

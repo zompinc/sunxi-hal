@@ -28,6 +28,8 @@ pub mod rt;
 pub mod rtc;
 pub mod sdio;
 pub mod sha256;
+pub mod sid;
+pub mod sunxi_run;
 pub mod timer;
 pub mod uart;
 #[cfg(feature = "usb")]
