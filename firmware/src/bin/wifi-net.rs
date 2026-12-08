@@ -22,7 +22,7 @@ use core::slice;
 use embassy_executor::Spawner;
 use embassy_net::iface::dhcpv4_server::DhcpServerConfig;
 use embassy_net::tcp::{TcpListener, TcpSocket};
-use embassy_net::wire::{IpCidr, Ipv4Addr};
+use embassy_net::wire::{EthernetAddress, HardwareAddress, IpCidr, Ipv4Addr};
 use embassy_net::{Stack, StackStorage, StaticPool};
 use embassy_time::{Duration, Instant, Timer};
 use static_cell::{ConstStaticCell, StaticCell};
@@ -150,6 +150,12 @@ async fn start(spawner: Spawner) {
 
     let started = timer::now_us();
     iface.wait_link_up().await;
+    // embassy-net kept the address from before the runner knew it.
+    if let Some(mac) = uwe5622_net::hardware_address() {
+        iface
+            .set_hardware_addr(HardwareAddress::Ethernet(EthernetAddress(mac)))
+            .expect("an Ethernet address");
+    }
     writeln!(
         uart,
         "WIFI AP READY: WPA2 network sunxi-hal on channel {CHANNEL}, {ADDRESS} at {} after {} ms",
