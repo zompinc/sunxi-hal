@@ -22,6 +22,7 @@ pub mod memlog;
 pub mod mmc;
 mod mmio;
 pub mod mmu;
+pub mod rng;
 #[cfg(feature = "rt")]
 pub mod rt;
 pub mod rtc;

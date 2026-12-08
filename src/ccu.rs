@@ -95,3 +95,27 @@ pub fn set_mmc_clock(n: u8, source: MmcSource, div_n: u32, div_m: u32) -> u32 {
     mmio::write(reg, value | (1 << 31));
     source.hz() / div_n / div_m
 }
+
+/// The Crypto Engine's module clock: source in bit 24, divider N (1, 2, 4
+/// or 8) in bits 9:8, divider M (1 to 16) in bits 3:0, and the gate in bit
+/// 31.
+const CE_CLK: usize = BASE + 0x680;
+/// The Crypto Engine's bus gate (bit 0) and reset (bit 16).
+const CE_BGR: usize = BASE + 0x68C;
+/// The MBUS gates of the bus masters that reach DRAM themselves.
+const MBUS_GATES: usize = BASE + 0x804;
+/// The Crypto Engine's gate in `MBUS_GATES`.
+const MBUS_CE: u32 = 1 << 2;
+
+/// Clocks the Crypto Engine at 300 MHz, its maximum (`PLL_PERI0(2X)` / 4),
+/// opens its bus and MBUS gates and takes it out of reset. Starts it from
+/// its reset state each time.
+pub fn enable_ce() {
+    let value = ((MmcSource::PllPeri0x2 as u32) << 24) | 3;
+    mmio::write(CE_CLK, value);
+    mmio::write(CE_CLK, value | (1 << 31));
+    mmio::modify(CE_BGR, 1 | (1 << 16), 0);
+    mmio::modify(CE_BGR, 0, 1);
+    mmio::modify(CE_BGR, 0, 1 << 16);
+    mmio::modify(MBUS_GATES, 0, MBUS_CE);
+}

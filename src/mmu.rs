@@ -13,9 +13,10 @@
 //!
 //! Memory that something other than this core reads or writes while the
 //! program runs must then be cleaned or invalidated by hand. Today that is
-//! only the [`memlog`](crate::memlog) buffer, which FEL reads from core 0
-//! with its caches off; `MemLog` cleans each write to memory itself. Nothing
-//! in this crate uses DMA.
+//! the [`memlog`](crate::memlog) buffer, which FEL reads from core 0 with
+//! its caches off (`MemLog` cleans each write to memory itself), and the
+//! [`rng`](crate::rng) task buffers, which the Crypto Engine reads and
+//! writes by DMA.
 
 #![allow(unsafe_code)]
 
@@ -160,6 +161,27 @@ pub fn clean(addr: usize, len: usize) {
         // address with no mapping is not a fault for this instruction when
         // the MMU is off; with it on, `addr` is memory the caller owns.
         unsafe { core::arch::asm!("dc cvac, {}", in(reg) a, options(nostack, preserves_flags)) };
+        a += line;
+    }
+    // SAFETY: a barrier; no other effect.
+    unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+}
+
+/// Writes back and then drops the data cache lines that hold `len` bytes
+/// from `addr`: what this core wrote reaches memory for a DMA engine to
+/// read, and the next read of them comes from memory, where the engine may
+/// have written. Harmless with the cache off.
+pub fn clean_invalidate(addr: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    let line = line_size();
+    let mut a = addr & !(line - 1);
+    let end = addr + len;
+    while a < end {
+        // SAFETY: as for `clean`; the caller owns the memory, so no other
+        // code needs what the lines held beyond what reaches memory.
+        unsafe { core::arch::asm!("dc civac, {}", in(reg) a, options(nostack, preserves_flags)) };
         a += line;
     }
     // SAFETY: a barrier; no other effect.
