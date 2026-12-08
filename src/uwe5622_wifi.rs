@@ -474,7 +474,7 @@ impl Wifi {
     ///
     /// [`Error::NoReply`] if no reply came, [`Error::TooLong`], or a
     /// transfer failure.
-    pub fn command<'r>(
+    pub async fn command<'r>(
         &mut self,
         ctx: u8,
         id: u8,
@@ -483,12 +483,13 @@ impl Wifi {
         mut on_other: impl FnMut(Message<'_>),
     ) -> Result<(u8, &'r [u8]), Error> {
         self.exchange(ctx, id, payload, reply, Some(&mut on_other))
+            .await
     }
 
     /// [`Wifi::command`], for the driver's own commands when `on_other` is
     /// `None`: other messages then go to the backlog that
     /// [`Wifi::receive`] hands over next.
-    fn exchange<'r>(
+    async fn exchange<'r>(
         &mut self,
         ctx: u8,
         id: u8,
@@ -551,7 +552,7 @@ impl Wifi {
                 self.last_status = status;
                 return Ok((ctx, &reply[..n]));
             }
-            timer::delay_us(POLL_GAP_US);
+            pause(POLL_GAP_US).await;
         }
         Err(Error::NoReply(id))
     }
@@ -562,7 +563,7 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn sync_version(
+    pub async fn sync_version(
         &mut self,
         on_other: impl FnMut(Message<'_>),
     ) -> Result<(u32, [u8; 256]), Error> {
@@ -586,7 +587,9 @@ impl Wifi {
             }
         }
         let mut reply = [0u8; 260];
-        let (_, body) = self.command(0, command::SYNC_VERSION, &payload, &mut reply, on_other)?;
+        let (_, body) = self
+            .command(0, command::SYNC_VERSION, &payload, &mut reply, on_other)
+            .await?;
         if body.len() < 260 {
             return Err(Error::Short(command::SYNC_VERSION));
         }
@@ -603,7 +606,7 @@ impl Wifi {
     ///
     /// See [`Wifi::command`], and [`Error::Status`] if the firmware rejected
     /// a section's CRC, number or length (status -9, -10 or -11).
-    pub fn download_ini(
+    pub async fn download_ini(
         &mut self,
         ini: &wifi_ini::Ini,
         mut on_other: impl FnMut(Message<'_>),
@@ -626,7 +629,8 @@ impl Wifi {
                 &payload[..6 + n],
                 &mut reply,
                 &mut on_other,
-            )?;
+            )
+            .await?;
             if matches!(self.last_status, -11..=-9) {
                 return Err(Error::Status(command::DOWNLOAD_INI, self.last_status));
             }
@@ -640,13 +644,15 @@ impl Wifi {
     ///
     /// See [`Wifi::command`], or [`Error::Short`] if the reply lacks the
     /// MAC address and credit mode.
-    pub fn get_info(&mut self, on_other: impl FnMut(Message<'_>)) -> Result<Info, Error> {
+    pub async fn get_info(&mut self, on_other: impl FnMut(Message<'_>)) -> Result<Info, Error> {
         // TLV type 1 (4-byte alignment) 1, and a zero byte, exactly as
         // Armbian's Linux sends it on this board (docs/uwe5622-protocol.md
         // section 11.4.3).
         let payload = [1, 0, 1, 0, 1, 0];
         let mut reply = [0u8; 256];
-        let (_, b) = self.command(0, command::GET_INFO, &payload, &mut reply, on_other)?;
+        let (_, b) = self
+            .command(0, command::GET_INFO, &payload, &mut reply, on_other)
+            .await?;
         if b.len() < 83 {
             return Err(Error::Short(command::GET_INFO));
         }
@@ -674,7 +680,7 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn set_regdom(
+    pub async fn set_regdom(
         &mut self,
         country: [u8; 2],
         rules: &[[u32; 7]],
@@ -700,7 +706,8 @@ impl Wifi {
             &payload[..8 + 28 * rules.len()],
             &mut reply,
             on_other,
-        )?;
+        )
+        .await?;
         Ok(())
     }
 
@@ -710,7 +717,7 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn open(
+    pub async fn open(
         &mut self,
         mode: u8,
         mac: [u8; 6],
@@ -720,7 +727,9 @@ impl Wifi {
         payload[0] = mode;
         payload[2..8].copy_from_slice(&mac);
         let mut reply = [0u8; 16];
-        let (ctx, _) = self.command(0, command::OPEN, &payload, &mut reply, on_other)?;
+        let (ctx, _) = self
+            .command(0, command::OPEN, &payload, &mut reply, on_other)
+            .await?;
         Ok(ctx)
     }
 
@@ -733,14 +742,14 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn open_ap(
+    pub async fn open_ap(
         &mut self,
         mac: [u8; 6],
         mut on_other: impl FnMut(Message<'_>),
     ) -> Result<u8, Error> {
-        let station = self.open(mode::STATION, mac, &mut on_other)?;
-        self.close(station, mode::STATION, &mut on_other)?;
-        self.open(mode::AP, mac, on_other)
+        let station = self.open(mode::STATION, mac, &mut on_other).await?;
+        self.close(station, mode::STATION, &mut on_other).await?;
+        self.open(mode::AP, mac, on_other).await
     }
 
     /// `CLOSE` interface `ctx`, opened in `mode`. The reply is ignored, as
@@ -749,14 +758,15 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn close(
+    pub async fn close(
         &mut self,
         ctx: u8,
         mode: u8,
         on_other: impl FnMut(Message<'_>),
     ) -> Result<(), Error> {
         let mut reply = [0u8; 16];
-        self.command(ctx, command::CLOSE, &[mode], &mut reply, on_other)?;
+        self.command(ctx, command::CLOSE, &[mode], &mut reply, on_other)
+            .await?;
         Ok(())
     }
 
@@ -766,7 +776,7 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn start_ap(
+    pub async fn start_ap(
         &mut self,
         ctx: u8,
         template: &[u8],
@@ -786,7 +796,8 @@ impl Wifi {
             &payload[..2 + n],
             &mut reply,
             on_other,
-        )?;
+        )
+        .await?;
         Ok(())
     }
 
@@ -797,18 +808,18 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`] and [`Wifi::download_ini`].
-    pub fn bring_up(
+    pub async fn bring_up(
         &mut self,
         ini: &wifi_ini::Ini,
         country: [u8; 2],
         rules: &[[u32; 7]],
         mut on_other: impl FnMut(Message<'_>),
     ) -> Result<Info, Error> {
-        self.sync_version(&mut on_other)?;
-        self.download_ini(ini, &mut on_other)?;
-        let info = self.get_info(&mut on_other)?;
+        self.sync_version(&mut on_other).await?;
+        self.download_ini(ini, &mut on_other).await?;
+        let info = self.get_info(&mut on_other).await?;
         if info.fw_std & 1 != 0 {
-            self.set_regdom(country, rules, &mut on_other)?;
+            self.set_regdom(country, rules, &mut on_other).await?;
         }
         Ok(info)
     }
@@ -914,7 +925,7 @@ impl Wifi {
     ///
     /// [`Error::TooLong`] for a frame above [`MAX_FRAME`], or a transfer
     /// failure.
-    pub fn send_frame(&mut self, ctx: u8, frame: &[u8]) -> Result<bool, Error> {
+    pub async fn send_frame(&mut self, ctx: u8, frame: &[u8]) -> Result<bool, Error> {
         if frame.len() < 14 || frame.len() > MAX_FRAME {
             return Err(Error::TooLong);
         }
@@ -944,7 +955,8 @@ impl Wifi {
                 &payload[..16 + frame.len()],
                 &mut reply,
                 None,
-            )?;
+            )
+            .await?;
             return Ok(true);
         }
         let Some(color) = self.link.credits.iter().position(|&c| c > 0) else {
@@ -969,7 +981,7 @@ impl Wifi {
         let len = 14 + frame.len();
         uwe5622::send(&mut self.card, CHANNEL_DATA_TX, &message[..len])?;
         if !group {
-            self.count_sent(ctx, lut, tid)?;
+            self.count_sent(ctx, lut, tid).await?;
         }
         Ok(true)
     }
@@ -978,7 +990,7 @@ impl Wifi {
     /// station, asks once per TID for a transmit Block Ack session, as Linux
     /// does (docs/uwe5622-protocol.md sections 11.8.8 and 11.10). A failed
     /// attempt is not retried.
-    fn count_sent(&mut self, ctx: u8, lut: u8, tid: u8) -> Result<(), Error> {
+    async fn count_sent(&mut self, ctx: u8, lut: u8, tid: u8) -> Result<(), Error> {
         let Some(station) = self
             .link
             .stations
@@ -1004,7 +1016,8 @@ impl Wifi {
         request[7] = self.dialog_token;
         request[8..10].copy_from_slice(&parameters.to_le_bytes());
         let mut reply = [0u8; 16];
-        self.exchange(ctx, command::ADDBA_REQ, &request, &mut reply, None)?;
+        self.exchange(ctx, command::ADDBA_REQ, &request, &mut reply, None)
+            .await?;
         Ok(())
     }
 
@@ -1017,7 +1030,7 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn answer_addba(&mut self, ctx: u8, accept: bool) -> Result<(), Error> {
+    pub async fn answer_addba(&mut self, ctx: u8, accept: bool) -> Result<(), Error> {
         let Some((tid, lut)) = self.link.addba.take() else {
             return Ok(());
         };
@@ -1030,7 +1043,8 @@ impl Wifi {
         answer[2..8].copy_from_slice(&mac);
         answer[8] = u8::from(accept);
         let mut reply = [0u8; 16];
-        self.exchange(ctx, command::BA, &answer, &mut reply, None)?;
+        self.exchange(ctx, command::BA, &answer, &mut reply, None)
+            .await?;
         Ok(())
     }
 
@@ -1042,7 +1056,7 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn add_key(
+    pub async fn add_key(
         &mut self,
         ctx: u8,
         index: u8,
@@ -1058,7 +1072,8 @@ impl Wifi {
         payload[26] = 16;
         payload[27..].copy_from_slice(key);
         let mut reply = [0u8; 16];
-        self.exchange(ctx, command::KEY, &payload, &mut reply, None)?;
+        self.exchange(ctx, command::KEY, &payload, &mut reply, None)
+            .await?;
         Ok(())
     }
 
@@ -1068,7 +1083,7 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn set_default_key(&mut self, ctx: u8, index: u8) -> Result<(), Error> {
+    pub async fn set_default_key(&mut self, ctx: u8, index: u8) -> Result<(), Error> {
         let mut reply = [0u8; 16];
         self.exchange(
             ctx,
@@ -1076,7 +1091,8 @@ impl Wifi {
             &[key_op::SET_DEFAULT, index],
             &mut reply,
             None,
-        )?;
+        )
+        .await?;
         Ok(())
     }
 
@@ -1086,14 +1102,20 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn delete_key(&mut self, ctx: u8, index: u8, mac: Option<[u8; 6]>) -> Result<(), Error> {
+    pub async fn delete_key(
+        &mut self,
+        ctx: u8,
+        index: u8,
+        mac: Option<[u8; 6]>,
+    ) -> Result<(), Error> {
         let mut payload = [0u8; 9];
         payload[0] = key_op::DELETE;
         payload[1] = index;
         payload[2] = u8::from(mac.is_some());
         payload[3..9].copy_from_slice(&mac.unwrap_or([0; 6]));
         let mut reply = [0u8; 16];
-        self.exchange(ctx, command::KEY, &payload, &mut reply, None)?;
+        self.exchange(ctx, command::KEY, &payload, &mut reply, None)
+            .await?;
         Ok(())
     }
 
@@ -1103,12 +1125,13 @@ impl Wifi {
     /// # Errors
     ///
     /// See [`Wifi::command`].
-    pub fn del_station(&mut self, ctx: u8, mac: [u8; 6], reason: u16) -> Result<(), Error> {
+    pub async fn del_station(&mut self, ctx: u8, mac: [u8; 6], reason: u16) -> Result<(), Error> {
         let mut payload = [0u8; 8];
         payload[..6].copy_from_slice(&mac);
         payload[6..].copy_from_slice(&reason.to_le_bytes());
         let mut reply = [0u8; 16];
-        self.exchange(ctx, command::DEL_STATION, &payload, &mut reply, None)?;
+        self.exchange(ctx, command::DEL_STATION, &payload, &mut reply, None)
+            .await?;
         Ok(())
     }
 
@@ -1240,4 +1263,20 @@ pub fn beacon(out: &mut [u8], mac: [u8; 6], ssid: &[u8], channel: u8, rsn: Optio
     // Extended supported rates: 24, 36, 48, 54.
     put(&[50, 4, 0x30, 0x48, 0x60, 0x6C]);
     n
+}
+
+/// Waits `us` microseconds, letting other tasks run meanwhile: the poll gap
+/// while a command waits for its reply, which takes the firmware tens of
+/// milliseconds.
+async fn pause(us: u64) {
+    let until = timer::now_us() + us;
+    core::future::poll_fn(|cx| {
+        if timer::now_us() >= until {
+            core::task::Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            core::task::Poll::Pending
+        }
+    })
+    .await;
 }

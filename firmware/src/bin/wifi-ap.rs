@@ -17,7 +17,7 @@
 use core::fmt::Write;
 use core::slice;
 use sunxi_hal::uwe5622_wifi::{self, Error, Message, Wifi, event, kind};
-use sunxi_hal::{memlog::MemLog, timer, uwe5622, watchdog, wifi_ini};
+use sunxi_hal::{block_on, memlog::MemLog, timer, uwe5622, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
 
@@ -62,7 +62,7 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
 
     let mut other = |m: Message<'_>| report(&mut MemLog::steal(), m);
 
-    let (main, theirs) = wifi.sync_version(&mut other)?;
+    let (main, theirs) = block_on(wifi.sync_version(&mut other))?;
     let known = theirs.iter().filter(|&&v| v != 0).count();
     writeln!(
         log,
@@ -76,7 +76,7 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
     }
 
     let ini = wifi_ini::parse(core::str::from_utf8(data(WIFI_INI)).unwrap_or(""));
-    wifi.download_ini(&ini, &mut other)?;
+    block_on(wifi.download_ini(&ini, &mut other))?;
     writeln!(
         log,
         "DOWNLOAD_INI: sections of {}, {} and {} bytes sent, last status {}",
@@ -87,7 +87,7 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
     )
     .ok();
 
-    let info = wifi.get_info(&mut other)?;
+    let info = block_on(wifi.get_info(&mut other))?;
     let m = info.mac;
     writeln!(
         log,
@@ -116,7 +116,7 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
     .ok();
 
     if info.fw_std & 1 != 0 {
-        wifi.set_regdom(*b"00", &[WORLD_2G], &mut other)?;
+        block_on(wifi.set_regdom(*b"00", &[WORLD_2G], &mut other))?;
         writeln!(
             log,
             "SET_REGDOM: world, 2.4 GHz, status {}",
@@ -127,7 +127,7 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
         writeln!(log, "SET_REGDOM skipped: no 802.11d").ok();
     }
 
-    let ctx = wifi.open_ap(info.mac, &mut other)?;
+    let ctx = block_on(wifi.open_ap(info.mac, &mut other))?;
     writeln!(
         log,
         "OPEN: AP interface, ctx {ctx}, status {}",
@@ -137,7 +137,7 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
 
     let mut template = [0u8; 192];
     let n = uwe5622_wifi::beacon(&mut template, info.mac, SSID, CHANNEL, None);
-    wifi.start_ap(ctx, &template[..n], &mut other)?;
+    block_on(wifi.start_ap(ctx, &template[..n], &mut other))?;
     writeln!(
         log,
         "WIFI AP READY: open network sunxi-hal on channel {CHANNEL}, status {}",
