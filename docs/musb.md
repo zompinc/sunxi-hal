@@ -518,7 +518,7 @@ EP0 STALL ends one transfer only; the next SETUP is accepted normally.
 ### 6.7 Speed
 
 - Full speed (HSEnab = 0) is what FEL uses and is the simplest bring-up: bulk MaxP 64.
-- High speed (HSEnab = 1): after the Reset interrupt check POWER.HSMode. At high speed bulk MaxP must be 512 and every endpoint's MaxP must match the descriptor the host reads, so the descriptors depend on the negotiated speed. Do this after full speed works.
+- High speed (HSEnab = 1) works on the H616 with the PHY as FEL leaves it (2026-12-07: POWER read 0x70 after reset, 40 Mbit/s each way in a bulk echo). After the Reset interrupt check POWER.HSMode. At high speed bulk MaxP must be 512 and every endpoint's MaxP must match the descriptor the host reads, so the descriptors depend on the negotiated speed. Do this after full speed works.
 
 ## 7. Endpoints 1..N: bulk and interrupt
 
@@ -630,7 +630,7 @@ Numbered for reference from the text above.
    - Under FEL: unplug and replug to get a new address; read 0x98 (INDEX = 0) and compare with the address the PC shows (Linux: `lsusb` device number; Windows: USBView "Device Address"). If it tracks, it is the address.
    - In our driver: after SET_ADDRESS, write the candidate (6.4). Right: the host continues with GET_DESCRIPTOR and SET_CONFIGURATION. Wrong: the host reports that the device does not accept the address.
    - Check indexing: write 0x98 with INDEX = 1, read back with INDEX = 0 and 1.
-1. **Where are the FIFO ports?** _Answered for byte access (2026-12-07): 0x00 + 4n; SETUP reads, descriptors and bulk transfers of 1-4096 bytes all came through intact. 32-bit access is still to try._ Candidate 0x00 + 4n (A20 dump, section 3.3). Test: on the first EP0 interrupt after connect, read COUNT0 (expect 8) and 8 bytes from 0x00. The first SETUP from any host is GET_DESCRIPTOR(device): `80 06 00 01 00 00 xx 00`. Then confirm IN: the host must receive the device descriptor. Then confirm 32-bit access: read the same SETUP as two words and compare.
+1. **Where are the FIFO ports?** _Answered for byte access (2026-12-07): 0x00 + 4n; SETUP reads, descriptors and bulk transfers of 1-4096 bytes all came through intact. 32-bit words plus trailing bytes also work (2026-12-07, at high speed)._ Candidate 0x00 + 4n (A20 dump, section 3.3). Test: on the first EP0 interrupt after connect, read COUNT0 (expect 8) and 8 bytes from 0x00. The first SETUP from any host is GET_DESCRIPTOR(device): `80 06 00 01 00 00 xx 00`. Then confirm IN: the host must receive the device descriptor. Then confirm 32-bit access: read the same SETUP as two words and compare.
 1. **Where is TESTMODE?** Not needed for a device driver, except for high-speed compliance test modes. Leave open.
 1. **Where are CONFIGDATA, EPINFO and RAMINFO on H616?** Read 0xC0-0xCF after the controller reset (init step 2). Expect DynFIFO = 1 in CONFIGDATA, 0x55 in EPINFO, and RAMINFO bits 3:0 = log2 of the RAM's 32-bit word count. If 0xC0-0xCF reads zero, try 0x78-0x7F. Also: after reset INTRTXE/INTRRXE read 0x003F/0x003E if there are 5 endpoint pairs.
 1. **What does a bus reset clear?** Configure an endpoint, let the host reset the bus (re-plug or a host-side port reset), then read TXMAXP, RXMAXP, TXCSRH, the FIFO registers and INTRTXE/INTRRXE.

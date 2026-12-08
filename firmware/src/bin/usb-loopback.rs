@@ -10,9 +10,9 @@
 
 use core::fmt::Write;
 use embassy_futures::join::join;
-use embassy_usb::driver::{Endpoint, EndpointIn, EndpointOut};
+use embassy_usb::driver::{Endpoint, EndpointIn, EndpointOut, Speed};
 use embassy_usb::msos::{self, windows_version};
-use embassy_usb::{Builder, Config, EndpointOptions};
+use embassy_usb::{Builder, Config, EndpointOptions, UsbDeviceSpeed};
 use sunxi_hal::{embassy, uart::Uart0, usb, watchdog};
 
 sunxi_hal::entry!(main);
@@ -73,13 +73,14 @@ async fn device() {
     config.product = Some("sunxi-hal usb-loopback");
     config.serial_number = Some(env!("FIRMWARE_VERSION"));
     config.max_packet_size_0 = 64;
+    config.max_speed = UsbDeviceSpeed::High;
 
     let mut config_descriptor = [0; 256];
     let mut bos_descriptor = [0; 256];
     let mut msos_descriptor = [0; 256];
     let mut control_buf = [0; 64];
     let mut builder = Builder::new(
-        usb::Driver::new(),
+        usb::Driver::new(Speed::High),
         config,
         &mut config_descriptor,
         &mut bos_descriptor,
@@ -96,7 +97,8 @@ async fn device() {
     let mut interface = function.interface();
     let mut alt = interface.alt_setting(0xFF, 0, 0, None);
     let mut options = EndpointOptions::new();
-    options.max_packet_size = Some(64);
+    // The largest bulk packet at the speed: 512 bytes at high speed.
+    options.max_packet_size = None;
     let mut out_ep = alt.endpoint_bulk_out(None, options);
     let mut in_ep = alt.endpoint_bulk_in(None, options);
     drop(function);
