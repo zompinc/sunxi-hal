@@ -20,7 +20,6 @@
 #![no_main]
 
 use core::fmt::Write;
-use core::slice;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use bt_classic::gap::{self, ClassOfDevice, ControllerInfo, audio_video, major, service};
@@ -43,7 +42,7 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_time::{Duration, Instant, Timer};
 use static_cell::{ConstStaticCell, StaticCell};
 use sunxi_hal::uwe5622_net::{self, Bluetooth, Config, Hci, RX_BUF_ALIGN, RX_BUF_SIZE, WORLD_2G};
-use sunxi_hal::{embassy, sha256, timer, uart::Uart0, watchdog, wifi_ini};
+use sunxi_hal::{embassy, sid, sunxi_run, timer, uart::Uart0, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
 
@@ -52,12 +51,11 @@ const FIRMWARE: usize = 0x4100_0000;
 const WIFI_INI: usize = 0x4120_0000;
 const PSKEY_INI: usize = 0x4121_0000;
 const RF_INI: usize = 0x4122_0000;
-/// The SoC's 16-byte chip ID, in the SID eFuse block.
-const CHIP_ID: usize = 0x0300_6200;
 
 const SSID: &[u8] = b"sunxi-hal";
 const PASSPHRASE: &[u8] = b"sunxi-hal-wpa2";
-const CHANNEL: u8 = 6;
+/// 5 GHz, as the dongle runs: Canada's band 1 (see `CA_5G_1`).
+const CHANNEL: u8 = 36;
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 const LEASES: (Ipv4Addr, Ipv4Addr) = (Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 9));
 const QUEUE: usize = 64;
@@ -137,26 +135,32 @@ async fn console() {
     }
 }
 
+#[allow(unsafe_code)]
 #[embassy_executor::task]
 async fn start(spawner: Spawner) {
     let mut uart = Uart0::steal();
-    let ini = wifi_ini::parse(core::str::from_utf8(data(WIFI_INI)).unwrap_or(""));
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let ini =
+        wifi_ini::parse(core::str::from_utf8(unsafe { sunxi_run::data(WIFI_INI) }).unwrap_or(""));
     let mut seed = [0u8; 32];
     seed[..8].copy_from_slice(&timer::ticks().to_le_bytes());
     let config = Config {
-        firmware: data(FIRMWARE),
+        // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+        firmware: unsafe { sunxi_run::data(FIRMWARE) },
         ini,
         ssid: SSID,
         passphrase: Some(PASSPHRASE),
         channel: CHANNEL,
-        country: *b"00",
-        rules: &[WORLD_2G],
+        country: *b"CA",
+        rules: &[WORLD_2G, uwe5622_net::CA_5G_1],
         seed,
     };
     let bluetooth = Bluetooth {
-        pskey_ini: core::str::from_utf8(data(PSKEY_INI)).unwrap_or(""),
-        rf_ini: core::str::from_utf8(data(RF_INI)).unwrap_or(""),
-        bd_addr: bd_addr(),
+        // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+        pskey_ini: core::str::from_utf8(unsafe { sunxi_run::data(PSKEY_INI) }).unwrap_or(""),
+        // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+        rf_ini: core::str::from_utf8(unsafe { sunxi_run::data(RF_INI) }).unwrap_or(""),
+        bd_addr: sid::bd_addr(),
     };
     let (device, hci, runner) =
         uwe5622_net::new_with_bluetooth(STATE.init(uwe5622_net::State::new()), config, bluetooth);
@@ -440,38 +444,6 @@ struct Mbit(u64);
 impl core::fmt::Display for Mbit {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}.{:02} Mbit/s", self.0 / 100, self.0 % 100)
-    }
-}
-
-/// The BD address Linux gives this board: SHA-256 of the SoC chip ID,
-/// digest bytes 6 to 11 as the printed address. Returned least
-/// significant byte first, as HCI wants it.
-#[allow(unsafe_code)]
-fn bd_addr() -> [u8; 6] {
-    let mut id = [0u8; 16];
-    for (i, word) in id.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        // SAFETY: reads the SID block's chip ID words, which are read-only
-        // device registers.
-        let value = unsafe { core::ptr::read_volatile((CHIP_ID + 4 * i) as *const u32) };
-        *word = value.to_le_bytes();
-    }
-    let digest = sha256::digest_short(&id);
-    let mut addr = [0u8; 6];
-    for (i, byte) in addr.iter_mut().enumerate() {
-        *byte = digest[11 - i];
-    }
-    addr
-}
-
-/// A file sunxi-run put in DRAM at `addr`.
-#[allow(unsafe_code)]
-fn data(addr: usize) -> &'static [u8] {
-    // SAFETY: sunxi-run's `--data` wrote the length and then that many
-    // bytes at `addr`, in DRAM that U-Boot's SPL set up; nothing writes
-    // there while this program runs.
-    unsafe {
-        let len = core::ptr::read_volatile(addr as *const u32) as usize;
-        slice::from_raw_parts((addr + 4) as *const u8, len)
     }
 }
 
