@@ -14,7 +14,6 @@ const DRAM_PROGRAMS: &[&str] = &[
     "dram-test",
     "bt-host",
     "wifi-ap",
-    "wifi-ip",
     "wifi-net",
     "wifi-bt",
 ];
