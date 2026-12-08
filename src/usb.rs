@@ -100,12 +100,14 @@ const TX_PKTRDY: u8 = 1 << 0;
 const TX_FIFONOTEMPTY: u8 = 1 << 1;
 const TX_FLUSH: u8 = 1 << 3;
 const TX_SENDSTALL: u8 = 1 << 4;
+const TX_SENTSTALL: u8 = 1 << 5;
 const TX_CLRDATATOG: u8 = 1 << 6;
 const TX_KEEP: u8 = 0xA6;
 /// RXCSRL bits and the base value (section 2.3.4).
 const RX_PKTRDY: u8 = 1 << 0;
 const RX_FLUSH: u8 = 1 << 4;
 const RX_SENDSTALL: u8 = 1 << 5;
+const RX_SENTSTALL: u8 = 1 << 6;
 const RX_CLRDATATOG: u8 = 1 << 7;
 const RX_KEEP: u8 = 0x45;
 
@@ -113,10 +115,11 @@ const RX_KEEP: u8 = 0x45;
 const ENDPOINTS: usize = 5;
 /// EP0's packet size, fixed by the core.
 const EP0_MAX_PACKET: usize = 64;
-/// FIFO RAM: 4 KiB for the endpoints after EP0's 64 bytes (H616 manual:
-/// "up to 4 KB + 64 bytes FIFO for all EPs").
+/// FIFO RAM after EP0's 64 bytes. The H616 manual says 4 KiB + 64; the
+/// spec caps it at the 3072 bytes FEL is seen using until RAMINFO is read
+/// (section 4).
 const FIFO_START: u16 = 64;
-const FIFO_END: u16 = 64 + 4096;
+const FIFO_END: u16 = 3072;
 
 fn r8(addr: usize) -> u8 {
     // SAFETY: an address of a USB0 register, always mapped as Device memory.
@@ -375,13 +378,15 @@ impl Driver {
         }
         let max_packet = config.max_packet_size;
         let size = max_packet.max(8).next_power_of_two();
-        if size > 1024 || self.next_fifo + size > FIFO_END {
+        // Each FIFO aligned to its own size, as FEL's are (section 4).
+        let start = self.next_fifo.next_multiple_of(size);
+        if size > 1024 || start + size > FIFO_END {
             return Err(EndpointAllocError);
         }
         #[expect(clippy::cast_possible_truncation, reason = "size <= 1024")]
         let size_code = (size.trailing_zeros() - 3) as u8;
-        let address = self.next_fifo / 8;
-        self.next_fifo += size;
+        let address = start / 8;
+        self.next_fifo = start + size;
         self.next_endpoint = n + 1;
         // SAFETY: allocation runs before `start`, on one core; nothing reads
         // the slots yet.
@@ -855,17 +860,17 @@ fn set_stalled(ep_addr: EndpointAddress, stalled: bool) {
         return;
     }
     // Section 7.4: setting the halt keeps SendStall on; clearing it also
-    // resets the data toggle.
+    // resets the data toggle. Both clear SentStall (a 0 in its bit).
     indexed(n, || {
         if ep_addr.is_in() {
             w8(
                 TXCSRL,
-                TX_KEEP | if stalled { TX_SENDSTALL } else { TX_CLRDATATOG },
+                (TX_KEEP & !TX_SENTSTALL) | if stalled { TX_SENDSTALL } else { TX_CLRDATATOG },
             );
         } else {
             w8(
                 RXCSRL,
-                RX_KEEP | if stalled { RX_SENDSTALL } else { RX_CLRDATATOG },
+                (RX_KEEP & !RX_SENTSTALL) | if stalled { RX_SENDSTALL } else { RX_CLRDATATOG },
             );
         }
     });
