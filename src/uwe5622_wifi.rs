@@ -29,6 +29,14 @@ const REPLY_TIMEOUT_US: u64 = 3_000_000;
 /// than a few blocks hold, and a read cut short of what the chip has
 /// pending stalled reception on the board.
 const RX_BUF: usize = 40 * uwe5622::BLOCK_SIZE as usize;
+/// The most data frames [`Wifi::flush`] sends in one transfer. Linux
+/// sends up to 100, as credit allows (docs/uwe5622-protocol.md section
+/// 11.8.6); the firmware grants 64 at a time.
+const TX_FRAMES: usize = 32;
+/// Bytes for [`TX_FRAMES`] full-size data messages as bus packets, with
+/// end-of-frame, in whole blocks.
+const TX_BUF: usize = (TX_FRAMES * (4 + (3 + TX_DESCRIPTOR + MAX_FRAME).next_multiple_of(4)) + 4)
+    .next_multiple_of(uwe5622::BLOCK_SIZE as usize);
 /// How often [`Wifi::poll`] reads the FIFO without being asked.
 const DRAIN_US: u64 = 100_000;
 /// The gap between polls of an idle chip (see the Bluetooth note in
@@ -384,6 +392,17 @@ pub struct Wifi {
     data_channel: bool,
     dialog_token: u8,
     backlog: Backlog,
+    tx: TxQueue,
+}
+
+/// Data frames gathered for one transfer on the data channel.
+struct TxQueue {
+    batch: uwe5622::TxBatch<TX_BUF>,
+    /// Each unicast frame's LUT index and TID, counted once it is sent.
+    unicast: [(u8, u8); TX_FRAMES],
+    unicast_len: usize,
+    /// The credits the batch spent, per color, given back if it fails.
+    spent: [u32; 4],
 }
 
 impl Wifi {
@@ -402,6 +421,12 @@ impl Wifi {
             last_drain: 0,
             data_channel: true,
             dialog_token: 0,
+            tx: TxQueue {
+                batch: uwe5622::TxBatch::new(),
+                unicast: [(0, 0); TX_FRAMES],
+                unicast_len: 0,
+                spent: [0; 4],
+            },
             backlog: Backlog {
                 bytes: [[0; BACKLOG_BYTES]; BACKLOG],
                 lens: [0; BACKLOG],
@@ -912,20 +937,34 @@ impl Wifi {
         self.link.credits
     }
 
-    /// Sends Ethernet `frame` on interface `ctx`. ARP, EAPOL and DHCP go as a
-    /// `TX_DATA` command, waiting for its reply; other frames go on the data
-    /// channel, spending a credit, as Linux sends them (unless
-    /// [`Wifi::set_data_channel`] turned that off). The destination's LUT index
-    /// comes from the station table, or [`GROUP_LUT`] for a group address.
+    /// Sends Ethernet `frame` on interface `ctx`: [`Wifi::queue_frame`],
+    /// then [`Wifi::flush`].
     ///
-    /// Returns false, sending nothing, if the destination is not a joined
+    /// # Errors
+    ///
+    /// As [`Wifi::queue_frame`] and [`Wifi::flush`].
+    pub async fn send_frame(&mut self, ctx: u8, frame: &[u8]) -> Result<bool, Error> {
+        let queued = self.queue_frame(ctx, frame).await?;
+        self.flush(ctx).await?;
+        Ok(queued)
+    }
+
+    /// Queues Ethernet `frame` for interface `ctx`. ARP, EAPOL and DHCP go
+    /// at once as a `TX_DATA` command, waiting for its reply, after the
+    /// frames queued before them; other frames wait for [`Wifi::flush`] to
+    /// send them on the data channel, each spending a credit, as Linux sends
+    /// them (unless [`Wifi::set_data_channel`] turned that off). The
+    /// destination's LUT index comes from the station table, or
+    /// [`GROUP_LUT`] for a group address. A full queue is flushed first.
+    ///
+    /// Returns false, queuing nothing, if the destination is not a joined
     /// station or no credit is left.
     ///
     /// # Errors
     ///
     /// [`Error::TooLong`] for a frame above [`MAX_FRAME`], or a transfer
     /// failure.
-    pub async fn send_frame(&mut self, ctx: u8, frame: &[u8]) -> Result<bool, Error> {
+    pub async fn queue_frame(&mut self, ctx: u8, frame: &[u8]) -> Result<bool, Error> {
         if frame.len() < 14 || frame.len() > MAX_FRAME {
             return Err(Error::TooLong);
         }
@@ -944,6 +983,8 @@ impl Wifi {
         // Group frames go at TID 1 (background), as Linux sends them.
         let tid = if group { 1 } else { tid(frame) };
         if !self.data_channel || special(frame) {
+            // After the data frames ahead of it.
+            self.flush(ctx).await?;
             let mut payload = [0u8; 16 + MAX_FRAME];
             payload[..5].copy_from_slice(b"01234");
             descriptor(&mut payload[5..16], 0, ctx, frame.len(), tid, lut, 0);
@@ -962,8 +1003,14 @@ impl Wifi {
         let Some(color) = self.link.credits.iter().position(|&c| c > 0) else {
             return Ok(false);
         };
-        self.link.credits[color] -= 1;
-        let mut message = [0u8; (3 + TX_DESCRIPTOR + MAX_FRAME).next_multiple_of(4)];
+        // The bus header's len is the exact message length, as Linux sends
+        // it; the bus layer pads to a word (docs/uwe5622-protocol.md section
+        // 11.8.1).
+        let len = 3 + TX_DESCRIPTOR + frame.len();
+        if !self.tx.batch.fits(len) || self.tx.unicast_len == TX_FRAMES {
+            self.flush(ctx).await?;
+        }
+        let mut message = [0u8; 3 + TX_DESCRIPTOR + MAX_FRAME];
         #[expect(clippy::cast_possible_truncation, reason = "a color is 0 - 3")]
         descriptor(
             &mut message[3..14],
@@ -974,16 +1021,41 @@ impl Wifi {
             lut,
             color as u8,
         );
-        message[14..14 + frame.len()].copy_from_slice(frame);
-        // The bus header's len is the exact message length, as Linux sends
-        // it; the bus layer pads to a word (docs/uwe5622-protocol.md section
-        // 11.8.1).
-        let len = 14 + frame.len();
-        uwe5622::send(&mut self.card, CHANNEL_DATA_TX, &message[..len])?;
+        message[14..len].copy_from_slice(frame);
+        if !self.tx.batch.push(CHANNEL_DATA_TX, &message[..len])? {
+            return Err(Error::TooLong);
+        }
+        self.link.credits[color] -= 1;
+        self.tx.spent[color] += 1;
         if !group {
-            self.count_sent(ctx, lut, tid).await?;
+            self.tx.unicast[self.tx.unicast_len] = (lut, tid);
+            self.tx.unicast_len += 1;
         }
         Ok(true)
+    }
+
+    /// Sends the data frames [`Wifi::queue_frame`] gathered, in one
+    /// transfer as Linux does under load (docs/uwe5622-protocol.md section
+    /// 11.8.6). If the transfer fails, their credits come back, as in
+    /// Linux.
+    ///
+    /// # Errors
+    ///
+    /// A transfer failure.
+    pub async fn flush(&mut self, ctx: u8) -> Result<(), Error> {
+        let spent = core::mem::take(&mut self.tx.spent);
+        let unicast = core::mem::take(&mut self.tx.unicast_len);
+        if let Err(e) = self.tx.batch.send(&mut self.card) {
+            for (count, n) in self.link.credits.iter_mut().zip(spent) {
+                *count += n;
+            }
+            return Err(e.into());
+        }
+        for i in 0..unicast {
+            let (lut, tid) = self.tx.unicast[i];
+            self.count_sent(ctx, lut, tid).await?;
+        }
+        Ok(())
     }
 
     /// Counts a unicast data-channel frame to `lut` and, past 9 to an HT

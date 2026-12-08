@@ -462,14 +462,16 @@ impl Runner<'_> {
             }
             wifi.answer_addba(ctx, false).await?;
 
-            // Send what the stack has, while the chip has credit for it.
+            // Send what the stack has, while the chip has credit for it,
+            // in as few transfers as it fits.
             while wifi.credits().iter().any(|&c| c != 0) {
                 let Some(frame) = self.ch.try_tx() else {
                     break;
                 };
                 busy = true;
-                send(&mut wifi, ctx, &frame).await?;
+                queue(&mut wifi, ctx, &frame).await?;
             }
+            wifi.flush(ctx).await?;
             if busy {
                 embassy_futures::yield_now().await;
                 continue;
@@ -720,7 +722,14 @@ fn deliver(ch: &mut ch::Runner<'_>, frame: &[u8]) {
 }
 
 async fn send(wifi: &mut Wifi, ctx: u8, frame: &[u8]) -> Result<(), Error> {
-    if wifi.send_frame(ctx, frame).await? {
+    queue(wifi, ctx, frame).await?;
+    wifi.flush(ctx).await
+}
+
+/// Queues `frame` for the next [`Wifi::flush`], counting it as sent or
+/// dropped.
+async fn queue(wifi: &mut Wifi, ctx: u8, frame: &[u8]) -> Result<(), Error> {
+    if wifi.queue_frame(ctx, frame).await? {
         count(&TX);
     } else {
         count(&TX_DROPPED);
