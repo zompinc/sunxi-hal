@@ -15,6 +15,13 @@
 //! let mut builder = embassy_usb::Builder::new(driver, config, ...);
 //! ```
 //!
+//! To re-enumerate as another device (an Android Open Accessory moving
+//! from phone mode to accessory mode), drop the `UsbDevice` with its
+//! classes and endpoints: dropping the [`Bus`] takes the device off the bus,
+//! which the host sees as an unplug, and [`Driver::new`] can then build the
+//! next one. Wait a few hundred milliseconds in between so the host
+//! notices the unplug.
+//!
 //! The interrupt handler only reads the three interrupt status registers,
 //! which clear when read, and turns their bits into wakes; tasks look at
 //! the endpoint registers themselves, so a wake is only a hint to look
@@ -203,6 +210,7 @@ static OUT_ENABLED: AtomicU16 = AtomicU16::new(0);
 /// operation started before it is over (the trait's "aborting a control
 /// transfer").
 static EPOCH: AtomicU32 = AtomicU32::new(0);
+/// Whether a [`Driver`] or its [`Bus`] exists.
 static TAKEN: AtomicBool = AtomicBool::new(false);
 /// POWER while connected: `SoftConn`, and `HSEnab` for high speed. Written
 /// whole, never read-modify-write (section 2.2).
@@ -280,7 +288,8 @@ struct Slot {
 static mut SLOTS: [Option<Slot>; ENDPOINTS + 1] = [None; ENDPOINTS + 1];
 
 fn slot(n: usize) -> Slot {
-    // SAFETY: written only by `Driver::alloc`, before `start`; read after.
+    // SAFETY: written only by `Driver::new` and `Driver::alloc`, before
+    // `start`; read after.
     unsafe { SLOTS[n] }.expect("endpoint allocated")
 }
 
@@ -370,15 +379,25 @@ impl Driver {
     /// full-speed-only host then cannot use them. Needs interrupts set up
     /// ([`irq::init`], which [`crate::embassy::run`] does).
     ///
+    /// Can be called again once the previous [`Bus`] is dropped: the next
+    /// [`Bus::enable`](embassy_usb_driver::Bus::enable) resets the
+    /// controller, so the new device starts from fresh endpoint and FIFO
+    /// state. Endpoints of the previous device must be dropped by then.
+    ///
     /// # Panics
     ///
-    /// If called twice.
+    /// If a `Driver` or its `Bus` still exists.
     #[must_use]
     pub fn new(speed: Speed) -> Self {
         assert!(
             !TAKEN.swap(true, Ordering::AcqRel),
             "usb::Driver taken twice"
         );
+        // SAFETY: no other `Driver` or `Bus` exists, and endpoints of the
+        // previous device are gone, so nothing reads the slots.
+        unsafe {
+            SLOTS = [None; ENDPOINTS + 1];
+        }
         POWER_ON.store(
             if speed == Speed::High {
                 POWER_SOFTCONN | POWER_HSENAB
@@ -470,13 +489,50 @@ impl embassy_usb_driver::Driver<'_> for Driver {
             "the MUSB's EP0 packet size is 64"
         );
         irq::set_handler(irq::Interrupt::UsbOtg, on_interrupt);
+        // The `Bus` now holds the controller; it frees it when dropped.
+        core::mem::forget(self);
         Bus { powered: false }
     }
 }
 
-/// The bus and the control pipe.
+impl Drop for Driver {
+    /// A `Driver` dropped before `start` frees the controller.
+    fn drop(&mut self) {
+        TAKEN.store(false, Ordering::Release);
+    }
+}
+
+/// The bus and the control pipe. Dropping it takes the device off the bus.
 pub struct Bus {
     powered: bool,
+}
+
+impl Drop for Bus {
+    /// Disconnects (`SoftConn` off, which the host sees as an unplug),
+    /// masks the controller's interrupt until the next `enable`, and frees
+    /// the controller for the next [`Driver::new`].
+    fn drop(&mut self) {
+        disconnect();
+        TAKEN.store(false, Ordering::Release);
+    }
+}
+
+/// Takes the device off the bus and stops its interrupts; ends every
+/// transfer in progress.
+fn disconnect() {
+    // Only with the controller clocked and out of reset: its registers do
+    // not answer otherwise.
+    if mmio::read(USB_BGR_REG) & (1 << 24 | 1 << 8) == (1 << 24 | 1 << 8) {
+        w8(POWER, 0);
+        w8(INTRUSBE, 0);
+        w16(INTRTXE, 0);
+        w16(INTRRXE, 0);
+    }
+    irq::disable(irq::Interrupt::UsbOtg);
+    IN_ENABLED.store(0, Ordering::Release);
+    OUT_ENABLED.store(0, Ordering::Release);
+    EPOCH.fetch_add(1, Ordering::AcqRel);
+    wake_all();
 }
 
 /// CSR0L, read with EP0 selected.
@@ -607,12 +663,7 @@ impl embassy_usb_driver::Bus for Bus {
     }
 
     async fn disable(&mut self) {
-        w8(POWER, 0);
-        irq::disable(irq::Interrupt::UsbOtg);
-        IN_ENABLED.store(0, Ordering::Release);
-        OUT_ENABLED.store(0, Ordering::Release);
-        EPOCH.fetch_add(1, Ordering::AcqRel);
-        wake_all();
+        disconnect();
     }
 
     async fn poll(&mut self) -> Event {
