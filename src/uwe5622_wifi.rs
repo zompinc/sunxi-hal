@@ -953,12 +953,13 @@ impl Wifi {
     /// at once as a `TX_DATA` command, waiting for its reply, after the
     /// frames queued before them; other frames wait for [`Wifi::flush`] to
     /// send them on the data channel, each spending a credit, as Linux sends
-    /// them (unless [`Wifi::set_data_channel`] turned that off). The
+    /// them (unless [`Wifi::set_data_channel`] turned that off). With no
+    /// credit left, they too go as `TX_DATA`, which is slower. The
     /// destination's LUT index comes from the station table, or
     /// [`GROUP_LUT`] for a group address. A full queue is flushed first.
     ///
-    /// Returns false, queuing nothing, if the destination is not a joined
-    /// station or no credit is left.
+    /// Returns false, sending nothing, if the destination is not a joined
+    /// station.
     ///
     /// # Errors
     ///
@@ -982,7 +983,11 @@ impl Wifi {
         };
         // Group frames go at TID 1 (background), as Linux sends them.
         let tid = if group { 1 } else { tid(frame) };
-        if !self.data_channel || special(frame) {
+        // Without credit, a command too: in long bulk sends the firmware
+        // returns fewer credits than were spent, until none are left
+        // (docs/uwe5622-protocol.md section 11.8.4). A command needs none.
+        let color = self.link.credits.iter().position(|&c| c > 0);
+        let Some(color) = color.filter(|_| self.data_channel && !special(frame)) else {
             // After the data frames ahead of it.
             self.flush(ctx).await?;
             let mut payload = [0u8; 16 + MAX_FRAME];
@@ -999,9 +1004,6 @@ impl Wifi {
             )
             .await?;
             return Ok(true);
-        }
-        let Some(color) = self.link.credits.iter().position(|&c| c > 0) else {
-            return Ok(false);
         };
         // The bus header's len is the exact message length, as Linux sends
         // it; the bus layer pads to a word (docs/uwe5622-protocol.md section
