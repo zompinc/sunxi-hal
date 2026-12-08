@@ -270,6 +270,9 @@ fn data_image(path: &str) -> Result<Vec<u8>> {
     Ok(image)
 }
 
+/// How much of the program each read-back reads.
+const READBACK_CHUNK: usize = 64 * 1024;
+
 fn load(fel: &mut fel::Fel, program: &Program, data: &[(u32, Vec<u8>)], core: u32) -> Result<()> {
     let soc = fel
         .soc_id()
@@ -309,8 +312,13 @@ fn load(fel: &mut fel::Fel, program: &Program, data: &[(u32, Vec<u8>)], core: u3
     fel.write(program.base, &program.image)
         .map_err(|e| format!("writing the program: {e}"))?;
     // Read it back: a cheap check that FEL wrote where the program expects.
-    if fel.read(program.base, program.image.len())? != program.image {
-        return Err("the program read back from SRAM differs from what was written".into());
+    // In pieces: one read of a 250 KiB program failed on the board with a
+    // USB receive error.
+    for (i, chunk) in program.image.chunks(READBACK_CHUNK).enumerate() {
+        let offset = u32::try_from(i * READBACK_CHUNK).map_err(|_| "program too large")?;
+        if fel.read(program.base + offset, chunk.len())? != chunk {
+            return Err("the program read back from memory differs from what was written".into());
+        }
     }
     eprintln!(
         "sunxi-run: loaded {} bytes at {:#x} in {:.2} s; starting at {:#x}",
