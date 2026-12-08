@@ -96,6 +96,17 @@ pub fn set_mmc_clock(n: u8, source: MmcSource, div_n: u32, div_m: u32) -> u32 {
     source.hz() / div_n / div_m
 }
 
+/// `PLL_PERI0`'s control register: enable in bit 31, lock in bit 28,
+/// factor N - 1 in bits 15:8, dividers in bits 1 and 0.
+const PLL_PERI0_CTRL: usize = BASE + 0x020;
+
+/// Whether `PLL_PERI0` runs, locked, at its usual 1.2 GHz (2X), as U-Boot's
+/// SPL leaves it. The boot ROM alone may leave it off.
+#[must_use]
+pub fn pll_peri0_ready() -> bool {
+    mmio::read(PLL_PERI0_CTRL) & 0x9000_FF03 == 0x9000_3100
+}
+
 /// The Crypto Engine's module clock: source in bit 24, divider N (1, 2, 4
 /// or 8) in bits 9:8, divider M (1 to 16) in bits 3:0, and the gate in bit
 /// 31.

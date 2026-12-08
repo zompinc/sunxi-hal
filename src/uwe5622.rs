@@ -11,7 +11,7 @@
 
 use crate::gpio::{self, Port, Pull, function};
 use crate::sdio::{self, Addressing, Sdio};
-use crate::{rtc, timer};
+use crate::{ccu, rtc, timer};
 
 /// Function 1's block size.
 pub const BLOCK_SIZE: u16 = 840;
@@ -478,8 +478,9 @@ const CPU_RESET: u32 = 0x4008_8288;
 /// The CCCR's interrupt enable and interrupt pending registers.
 const CCCR_INT_ENABLE: u32 = 0x04;
 const CCCR_INT_PENDING: u32 = 0x05;
-/// The SDIO clock once the card is up.
-const CLOCK_HZ: u32 = 12_000_000;
+/// The SDIO clock once the card is up: SDIO's default speed, at most
+/// 25 MHz (12 MHz without `PLL_PERI0`).
+const CLOCK_HZ: u32 = 25_000_000;
 
 /// Why [`boot`] failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -601,7 +602,15 @@ impl<'f> Boot<'f> {
                 mmc.set_clock(MmcSource::Osc24M, 400_000)?;
                 let mut card = Sdio::init(mmc)?;
                 card.set_4bit()?;
-                card.mmc().set_clock(MmcSource::Osc24M, CLOCK_HZ)?;
+                // The card clock is half the module clock, so the 24 MHz
+                // oscillator gives at most 12 MHz; 25 MHz needs PLL_PERI0,
+                // which runs once U-Boot's SPL has set it up.
+                let source = if ccu::pll_peri0_ready() {
+                    MmcSource::PllPeri0x2
+                } else {
+                    MmcSource::Osc24M
+                };
+                card.mmc().set_clock(source, CLOCK_HZ)?;
                 card.enable_function(1)?;
                 card.set_block_size(1, BLOCK_SIZE)?;
                 let id = read_word(&mut card, CHIP_ID)?;
