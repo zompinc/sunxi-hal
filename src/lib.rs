@@ -33,6 +33,8 @@ pub mod uart;
 pub mod usb;
 pub mod uwe5622;
 pub mod uwe5622_bt;
+#[cfg(feature = "net")]
+pub mod uwe5622_net;
 pub mod uwe5622_wifi;
 pub mod watchdog;
 pub mod wifi_ini;
