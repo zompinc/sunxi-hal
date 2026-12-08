@@ -75,6 +75,7 @@ const ISCR: usize = BASE + 0x400;
 
 /// POWER bits.
 const POWER_SOFTCONN: u8 = 1 << 6;
+const POWER_HSENAB: u8 = 1 << 5;
 const POWER_HSMODE: u8 = 1 << 4;
 const POWER_RESUME: u8 = 1 << 2;
 /// INTRUSB bits.
@@ -152,13 +153,33 @@ fn indexed<R>(n: usize, f: impl FnOnce() -> R) -> R {
     })
 }
 
+fn r32(addr: usize) -> u32 {
+    // SAFETY: as for `r8`; the FIFO ports are 4-byte aligned.
+    unsafe { core::ptr::read_volatile(addr as *const u32) }
+}
+fn w32(addr: usize, value: u32) {
+    // SAFETY: as for `r32`.
+    unsafe { core::ptr::write_volatile(addr as *mut u32, value) }
+}
+
+/// Reads a packet from endpoint `n`'s FIFO: 32-bit words, then the odd
+/// bytes, as section 2.4 allows (only the last accesses may be narrower).
 fn fifo_read(n: usize, buf: &mut [u8]) {
-    for b in buf {
+    let (words, rest) = buf.as_chunks_mut::<4>();
+    for w in words {
+        *w = r32(fifo(n)).to_le_bytes();
+    }
+    for b in rest {
         *b = r8(fifo(n));
     }
 }
+/// Writes a packet to endpoint `n`'s FIFO, the same way.
 fn fifo_write(n: usize, data: &[u8]) {
-    for &b in data {
+    let (words, rest) = data.as_chunks::<4>();
+    for &w in words {
+        w32(fifo(n), u32::from_le_bytes(w));
+    }
+    for &b in rest {
         w8(fifo(n), b);
     }
 }
@@ -183,6 +204,9 @@ static OUT_ENABLED: AtomicU16 = AtomicU16::new(0);
 /// transfer").
 static EPOCH: AtomicU32 = AtomicU32::new(0);
 static TAKEN: AtomicBool = AtomicBool::new(false);
+/// POWER while connected: `SoftConn`, and `HSEnab` for high speed. Written
+/// whole, never read-modify-write (section 2.2).
+static POWER_ON: AtomicU8 = AtomicU8::new(POWER_SOFTCONN);
 
 // Bring-up diagnostics.
 static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
@@ -340,17 +364,28 @@ pub struct Driver {
 }
 
 impl Driver {
-    /// Takes USB0. Needs interrupts set up ([`irq::init`], which
-    /// [`crate::embassy::run`] does).
+    /// Takes USB0, to run at `speed` at most: [`Speed::High`] lets the
+    /// host negotiate high speed, anything else keeps it at full speed.
+    /// At high speed, bulk endpoints must have 512-byte packets, and a
+    /// full-speed-only host then cannot use them. Needs interrupts set up
+    /// ([`irq::init`], which [`crate::embassy::run`] does).
     ///
     /// # Panics
     ///
     /// If called twice.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(speed: Speed) -> Self {
         assert!(
             !TAKEN.swap(true, Ordering::AcqRel),
             "usb::Driver taken twice"
+        );
+        POWER_ON.store(
+            if speed == Speed::High {
+                POWER_SOFTCONN | POWER_HSENAB
+            } else {
+                POWER_SOFTCONN
+            },
+            Ordering::Relaxed,
         );
         Self {
             next_endpoint: 1,
@@ -406,12 +441,6 @@ impl Driver {
             ),
             n,
         })
-    }
-}
-
-impl Default for Driver {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -568,7 +597,7 @@ impl Bus {
         w8(INTRUSBE, USB_ENABLED);
         w16(INTRTXE, 1);
         irq::enable(irq::Interrupt::UsbOtg);
-        w8(POWER, POWER_SOFTCONN);
+        w8(POWER, POWER_ON.load(Ordering::Relaxed));
     }
 }
 
@@ -835,9 +864,10 @@ impl embassy_usb_driver::Bus for Bus {
 
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
         // Resume signalling for 10 ms (section 5.2).
-        w8(POWER, POWER_SOFTCONN | POWER_RESUME);
+        let on = POWER_ON.load(Ordering::Relaxed);
+        w8(POWER, on | POWER_RESUME);
         Timer::after_millis(10).await;
-        w8(POWER, POWER_SOFTCONN);
+        w8(POWER, on);
         Ok(())
     }
 }

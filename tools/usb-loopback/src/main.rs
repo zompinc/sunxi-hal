@@ -1,5 +1,5 @@
 //! Talks to the board's `usb-loopback` program over USB: sends transfers of
-//! sizes around the 64-byte packet boundary, checks each comes back
+//! sizes around the 64- and 512-byte packet boundaries, checks each comes back
 //! unchanged, then measures throughput.
 //!
 //! ```text
@@ -102,7 +102,7 @@ fn pattern(len: usize, seed: usize) -> Vec<u8> {
 fn run() -> Result<()> {
     let mut usb = Loopback::open()?;
     let sizes = [
-        1, 2, 63, 64, 65, 127, 128, 500, 1000, 1024, 4095, DEVICE_BUF,
+        1, 2, 63, 64, 65, 127, 128, 500, 511, 512, 513, 1000, 1023, 1024, 1025, 4095, DEVICE_BUF,
     ];
     for (seed, &len) in sizes.iter().enumerate() {
         let data = pattern(len, seed);
@@ -116,7 +116,8 @@ fn run() -> Result<()> {
         }
         println!("{len:>5} bytes: ok");
     }
-    let rounds = 256;
+    // About 32 MiB each way: long enough to show a sustained rate.
+    let rounds = 8192;
     let start = Instant::now();
     for seed in 0..rounds {
         let data = pattern(DEVICE_BUF, seed);
@@ -126,8 +127,8 @@ fn run() -> Result<()> {
     }
     let secs = start.elapsed().as_secs_f64();
     #[expect(clippy::cast_precision_loss, reason = "a rate")]
-    let kbps = (2 * rounds * DEVICE_BUF) as f64 / secs / 1000.0;
-    println!("{rounds} x {DEVICE_BUF} bytes each way in {secs:.2} s: {kbps:.0} KB/s total");
+    let mbit = (rounds * DEVICE_BUF) as f64 * 8.0 / secs / 1e6;
+    println!("{rounds} x {DEVICE_BUF} bytes each way in {secs:.2} s: {mbit:.1} Mbit/s each way");
     Ok(())
 }
 
