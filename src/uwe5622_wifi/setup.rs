@@ -314,7 +314,7 @@ impl Wifi {
 /// 1 - 14) it offers 802.11b and 802.11g rates; on 5 GHz (36 and up) the
 /// OFDM rates, with no ERP element. The firmware adds 802.11n and 802.11ac
 /// itself: stations join at HT or VHT rates. With an `rsn` element (such as
-/// [`wpa2::RSN_ELEMENT`](crate::wpa2::RSN_ELEMENT)) the network is
+/// `wpa2_ap::RSN_ELEMENT`) the network is
 /// protected: the Privacy bit is set and the element goes in the tail;
 /// without one it is open. Returns the template's length in `out`.
 ///

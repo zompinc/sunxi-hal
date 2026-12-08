@@ -40,7 +40,6 @@ pub mod uwe5622_net;
 pub mod uwe5622_wifi;
 pub mod watchdog;
 pub mod wifi_ini;
-pub mod wpa2;
 
 /// Runs `future` to completion on this core by polling it in a loop: for
 /// the async parts of drivers (such as [`uwe5622_wifi`]'s commands) in a

@@ -18,14 +18,11 @@ embedded-io       = { version = "0.7", optional = true }
 embedded-io-async = { version = "0.7", optional = true }
 # The `critical-section` feature: this crate provides the implementation.
 critical-section  = { version = "1.2", optional = true, features = ["restore-state-u64"] }
-# WPA2-PSK (the wpa2 module): HMAC-SHA1 for the PSK, keys and MICs, AES key
-# wrap for the group key in EAPOL message 3.
-sha1              = { version = "0.11", default-features = false }
-hmac              = { version = "0.13", default-features = false }
-aes               = { version = "0.9", default-features = false }
-aes-kw            = { version = "0.3", default-features = false }
 # SHA-256 for the UWE5622's bind-verify answer and the BD address.
 sha2              = { version = "0.11", default-features = false }
+# WPA2-PSK for the `net` access point: the PMK, the four-way handshake and
+# the group key, shared with rockchip-hal. Not on crates.io yet.
+wpa2-ap           = { git = "https://github.com/zompinc/wpa2-ap", rev = "d77df31db65737f6a7aa893471ce091002a16f65", optional = true }
 # The `embassy` feature: the executor, a time driver on the generic timer
 # at embassy-time's 1 MHz tick (as rpi-hal has), and the timer queue it
 # keeps.
@@ -64,7 +61,7 @@ embassy = [
 usb = ["embassy", "dep:embassy-usb-driver", "dep:embassy-sync", "dep:embassy-time"]
 # The UWE5622's Wi-Fi access point as an embassy-net device
 # (`sunxi_hal::uwe5622_net`).
-net = ["embassy", "embedded-io", "dep:embassy-net-driver-channel", "dep:embassy-futures", "dep:embassy-sync", "dep:embassy-time"]
+net = ["embassy", "embedded-io", "dep:wpa2-ap", "dep:embassy-net-driver-channel", "dep:embassy-futures", "dep:embassy-sync", "dep:embassy-time"]
 log = ["dep:log"]
 
 [lints]

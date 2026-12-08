@@ -50,7 +50,7 @@ use crate::uwe5622::{self, AtError, Boot, BootError, BootStep};
 use crate::uwe5622_bt::{self, H4Stream, MAX_H4, h4};
 use crate::uwe5622_wifi::{self, Error, MAX_FRAME, Message, Wifi, event, kind};
 use crate::wifi_ini::Ini;
-use crate::wpa2::{self, GroupKey, Handshake, PmkJob, Rng, Step};
+use wpa2_ap::{Authenticator, ETHERTYPE_EAPOL, GroupKey, MAX_MESSAGE, PmkJob, RSN_ELEMENT, Step};
 
 /// The device for `embassy_net`.
 pub type NetDriver<'a> = ch::Device<'a>;
@@ -77,6 +77,10 @@ pub const CA_5G_3: [u32; 7] = [5_725_000, 5_850_000, 80_000, 0, 3000, 0, 0];
 
 /// How long to wait for an answer before an EAPOL message goes again.
 const EAPOL_RETRY_US: u64 = 1_000_000;
+/// The longest EAPOL frame kept from a station, with its Ethernet header.
+const MAX_EAPOL: usize = 256;
+/// An Ethernet header's length.
+const ETH_HEADER: usize = 14;
 /// 802.11 reason code 15: 4-way handshake timeout.
 const REASON_HANDSHAKE: u16 = 15;
 /// How many stations can be in a handshake or hold keys at once.
@@ -444,7 +448,7 @@ impl Runner<'_> {
                 handshakes: [const { None }; STATIONS],
             }
         });
-        let rsn = security.as_ref().map(|_| &wpa2::RSN_ELEMENT[..]);
+        let rsn = security.as_ref().map(|_| &RSN_ELEMENT[..]);
         let mut template = [0u8; 192];
         let n = uwe5622_wifi::beacon(&mut template, info.mac, c.ssid, c.channel, rsn);
         wifi.start_ap(ctx, &template[..n], |_| {}).await?;
@@ -786,9 +790,51 @@ fn warn(args: core::fmt::Arguments<'_>) {
 #[cfg(not(feature = "log"))]
 fn warn(_: core::fmt::Arguments<'_>) {}
 
+/// Random numbers for nonces and the group key: IEEE 802.11's suggested
+/// counter (section 12.7.5), a PRF of a secret and a count.
+///
+/// The secret starts from [`Config::seed`] (from [`crate::rng::Trng`] for
+/// real randomness), and timer readings around events whose timing varies
+/// (the firmware boot, stations joining) and the MAC address are mixed in.
+struct Rng {
+    key: [u8; 32],
+    count: u64,
+}
+
+impl Rng {
+    /// A generator seeded with `seed`.
+    fn new(seed: &[u8]) -> Self {
+        let mut rng = Self {
+            key: [0; 32],
+            count: 0,
+        };
+        rng.mix(seed);
+        rng
+    }
+
+    /// Mixes `data` into the secret.
+    fn mix(&mut self, data: &[u8]) {
+        let old = self.key;
+        wpa2_ap::prf(&old, b"Mix", &[data], &mut self.key);
+    }
+
+    /// 32 bytes, different on every call.
+    fn generate(&mut self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        wpa2_ap::prf(
+            &self.key,
+            b"Init Counter",
+            &[&self.count.to_le_bytes()],
+            &mut out,
+        );
+        self.count += 1;
+        out
+    }
+}
+
 /// A station's handshake, and when its next message is due.
 struct Pending {
-    handshake: Handshake,
+    handshake: Authenticator,
     due_us: u64,
 }
 
@@ -812,7 +858,7 @@ impl Security {
         events: &Events,
     ) -> Result<(), Error> {
         let now = timer::now_us();
-        let mut out = [0u8; wpa2::MAX_EAPOL];
+        let mut out = [0u8; ETH_HEADER + MAX_MESSAGE];
         for (joined, mac, ies) in events.stations() {
             let slot = self
                 .handshakes
@@ -830,7 +876,7 @@ impl Security {
             }
             self.rng.mix(&now.to_le_bytes());
             self.rng.mix(&mac);
-            let Some(handshake) = Handshake::new(aa, mac, ies, self.rng.generate()) else {
+            let Ok(handshake) = Authenticator::new(aa, mac, ies, self.rng.generate()) else {
                 count(&REJECTED);
                 wifi.del_station(ctx, mac, REASON_HANDSHAKE).await?;
                 continue;
@@ -854,14 +900,21 @@ impl Security {
             else {
                 continue;
             };
-            let step = pending
-                .handshake
-                .receive(frame, &self.pmk, &self.group, &mut out);
+            // A frame the handshake drops (malformed, unexpected, wrong
+            // MIC) changes nothing: the next message goes out when due.
+            let Ok(step) = pending.handshake.receive(
+                &frame[ETH_HEADER..],
+                &self.pmk,
+                &self.group,
+                &mut out[ETH_HEADER..],
+            ) else {
+                continue;
+            };
             if matches!(step, Step::Send(_)) {
                 pending.due_us = now + EAPOL_RETRY_US;
             }
             let mac = pending.handshake.station();
-            self.act(wifi, ctx, mac, step, &out).await?;
+            self.act(wifi, ctx, aa, mac, step, &mut out).await?;
         }
         for i in 0..STATIONS {
             let Some(pending) = self.handshakes[i].as_mut() else {
@@ -874,29 +927,40 @@ impl Security {
                 continue;
             }
             pending.due_us = now + EAPOL_RETRY_US;
-            let step = pending.handshake.resend(&self.group, &mut out);
-            self.act(wifi, ctx, mac, step, &out).await?;
+            let Some(step) = pending
+                .handshake
+                .transmit(&self.group, &mut out[ETH_HEADER..])
+            else {
+                continue;
+            };
+            self.act(wifi, ctx, aa, mac, step, &mut out).await?;
         }
         Ok(())
     }
 
-    /// Does what a handshake step asks.
+    /// Does what a handshake step asks. A message to send is in `out`
+    /// after room for its Ethernet header, which this fills in.
     async fn act(
         &mut self,
         wifi: &mut Wifi,
         ctx: u8,
+        aa: [u8; 6],
         mac: [u8; 6],
         step: Step,
-        out: &[u8],
+        out: &mut [u8],
     ) -> Result<(), Error> {
         match step {
-            Step::Nothing => {}
-            Step::Send(n) => send(wifi, ctx, &out[..n]).await?,
+            Step::Send(n) => {
+                out[..6].copy_from_slice(&mac);
+                out[6..12].copy_from_slice(&aa);
+                out[12..ETH_HEADER].copy_from_slice(&ETHERTYPE_EAPOL.to_be_bytes());
+                send(wifi, ctx, &out[..ETH_HEADER + n]).await?;
+            }
             Step::Install(tk) => {
                 wifi.add_key(ctx, 0, Some(mac), &tk).await?;
                 count(&HANDSHAKES);
             }
-            Step::Fail => {
+            Step::Fail(_) => {
                 count(&REJECTED);
                 wifi.del_station(ctx, mac, REASON_HANDSHAKE).await?;
                 for h in &mut self.handshakes {
@@ -921,7 +985,7 @@ const MAX_IES: usize = 512;
 struct Events {
     /// Joined (true) or left, the station, its association IEs.
     stations: List<(bool, [u8; 6], [u8; MAX_IES], usize), 4>,
-    eapol: List<([u8; wpa2::MAX_EAPOL], usize), 4>,
+    eapol: List<([u8; MAX_EAPOL], usize), 4>,
 }
 
 impl Events {
@@ -941,7 +1005,7 @@ impl Events {
     }
 
     fn eapol(&mut self, frame: &[u8]) {
-        let mut copy = [0u8; wpa2::MAX_EAPOL];
+        let mut copy = [0u8; MAX_EAPOL];
         let n = frame.len().min(copy.len());
         copy[..n].copy_from_slice(&frame[..n]);
         self.eapol.push((copy, n));
