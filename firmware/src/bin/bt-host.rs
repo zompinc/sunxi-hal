@@ -30,12 +30,11 @@ use bt_hci::controller::ExternalController;
 use bt_hci_serial::SerialTransport;
 use core::cell::RefCell;
 use core::fmt::Write;
-use core::slice;
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use sunxi_hal::{
     memlog::MemLog,
-    sha256, timer, uwe5622,
+    sid, sunxi_run, timer, uwe5622,
     uwe5622_bt::{Bluetooth, H4End, H4Port},
     watchdog,
 };
@@ -46,8 +45,6 @@ sunxi_hal::entry!(main);
 const FIRMWARE: usize = 0x4100_0000;
 const PSKEY_INI: usize = 0x4120_0000;
 const RF_INI: usize = 0x4121_0000;
-/// The SoC's 16-byte chip ID, in the SID eFuse block.
-const CHIP_ID: usize = 0x0300_6200;
 
 /// Wireless Android Auto's RFCOMM service.
 const ANDROID_AUTO: u128 = 0x4de1_7a00_52cb_11e6_bdf4_0800_200c_9a66;
@@ -81,8 +78,10 @@ fn main() -> ! {
     }
 }
 
+#[allow(unsafe_code)]
 fn run(log: &mut MemLog) {
-    let card = match uwe5622::boot(data(FIRMWARE), watchdog::feed) {
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let card = match uwe5622::boot(unsafe { sunxi_run::data(FIRMWARE) }, watchdog::feed) {
         Ok(card) => card,
         Err(e) => {
             writeln!(log, "BT HOST FAILED: boot {e:?}").ok();
@@ -95,9 +94,11 @@ fn run(log: &mut MemLog) {
     if let Err(e) = uwe5622::at(bt.card(), "at+armlog=0", &mut buf, &mut text, |_| {}) {
         writeln!(log, "at+armlog=0: {e:?}").ok();
     }
-    let pskey = core::str::from_utf8(data(PSKEY_INI)).unwrap_or("");
-    let rf = core::str::from_utf8(data(RF_INI)).unwrap_or("");
-    if let Err(e) = bt.vendor_init(pskey, rf, bd_addr(), |_| {}) {
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let pskey = core::str::from_utf8(unsafe { sunxi_run::data(PSKEY_INI) }).unwrap_or("");
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let rf = core::str::from_utf8(unsafe { sunxi_run::data(RF_INI) }).unwrap_or("");
+    if let Err(e) = bt.vendor_init(pskey, rf, sid::bd_addr(), |_| {}) {
         writeln!(log, "BT HOST FAILED: vendor init {e:?}").ok();
         return;
     }
@@ -209,38 +210,6 @@ impl Handler for Echo {
 
     fn rfcomm_closed(&mut self, dlc: Dlc) {
         writeln!(self.0, "RFCOMM channel {} closed", dlc.channel()).ok();
-    }
-}
-
-/// The BD address Linux gives this board: SHA-256 of the SoC chip ID,
-/// digest bytes 6 to 11 as the printed address. Returned least
-/// significant byte first, as HCI wants it.
-#[allow(unsafe_code)]
-fn bd_addr() -> [u8; 6] {
-    let mut id = [0u8; 16];
-    for (i, word) in id.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        // SAFETY: reads the SID block's chip ID words, which are read-only
-        // device registers.
-        let value = unsafe { core::ptr::read_volatile((CHIP_ID + 4 * i) as *const u32) };
-        *word = value.to_le_bytes();
-    }
-    let digest = sha256::digest_short(&id);
-    let mut addr = [0u8; 6];
-    for (i, byte) in addr.iter_mut().enumerate() {
-        *byte = digest[11 - i];
-    }
-    addr
-}
-
-/// A file sunxi-run put in DRAM at `addr`.
-#[allow(unsafe_code)]
-fn data(addr: usize) -> &'static [u8] {
-    // SAFETY: sunxi-run's `--data` wrote the length and then that many
-    // bytes at `addr`, in DRAM that U-Boot's SPL set up; nothing writes
-    // there while this program runs.
-    unsafe {
-        let len = core::ptr::read_volatile(addr as *const u32) as usize;
-        slice::from_raw_parts((addr + 4) as *const u8, len)
     }
 }
 

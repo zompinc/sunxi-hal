@@ -16,10 +16,9 @@
 #![no_main]
 
 use core::fmt::Write;
-use core::slice;
 use sunxi_hal::{
     memlog::MemLog,
-    sha256, timer, uwe5622,
+    sid, sunxi_run, timer, uwe5622,
     uwe5622_bt::{Bluetooth, Error, h4},
     watchdog,
 };
@@ -30,8 +29,6 @@ sunxi_hal::entry!(main);
 const FIRMWARE: usize = 0x4100_0000;
 const PSKEY_INI: usize = 0x4120_0000;
 const RF_INI: usize = 0x4121_0000;
-/// The SoC's 16-byte chip ID, in the SID eFuse block.
-const CHIP_ID: usize = 0x0300_6200;
 
 const HCI_RESET: u16 = 0x0C03;
 const WRITE_INQUIRY_MODE: u16 = 0x0C45;
@@ -57,8 +54,10 @@ fn main() -> ! {
     }
 }
 
+#[allow(unsafe_code)]
 fn run(log: &mut MemLog) -> Result<(), Error> {
-    let card = match uwe5622::boot(data(FIRMWARE), watchdog::feed) {
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let card = match uwe5622::boot(unsafe { sunxi_run::data(FIRMWARE) }, watchdog::feed) {
         Ok(card) => card,
         Err(e) => {
             writeln!(log, "boot failed: {e:?}").ok();
@@ -74,8 +73,10 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
     }
 
     let bd_addr = bd_addr(log);
-    let pskey = core::str::from_utf8(data(PSKEY_INI)).unwrap_or("");
-    let rf = core::str::from_utf8(data(RF_INI)).unwrap_or("");
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let pskey = core::str::from_utf8(unsafe { sunxi_run::data(PSKEY_INI) }).unwrap_or("");
+    // SAFETY: sunxi-run's `--data` put the file there; nothing writes to it.
+    let rf = core::str::from_utf8(unsafe { sunxi_run::data(RF_INI) }).unwrap_or("");
     let start = timer::now_us();
     bt.vendor_init(pskey, rf, bd_addr, |p| other(log, p))?;
     let ms = (timer::now_us() - start) / 1000;
@@ -142,24 +143,10 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
     Ok(())
 }
 
-/// The BD address Linux gives this board: SHA-256 of the SoC chip ID,
-/// digest bytes 6 to 11 as the printed address. Returned least
-/// significant byte first, as HCI wants it.
-#[allow(unsafe_code)]
+/// The board's BD address, logged with the chip ID it comes from.
 fn bd_addr(log: &mut MemLog) -> [u8; 6] {
-    let mut id = [0u8; 16];
-    for (i, word) in id.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        // SAFETY: reads the SID block's chip ID words, which are read-only
-        // device registers.
-        let value = unsafe { core::ptr::read_volatile((CHIP_ID + 4 * i) as *const u32) };
-        *word = value.to_le_bytes();
-    }
-    writeln!(log, "chip ID {id:02x?}").ok();
-    let digest = sha256::digest_short(&id);
-    let mut addr = [0u8; 6];
-    for (i, byte) in addr.iter_mut().enumerate() {
-        *byte = digest[11 - i];
-    }
+    writeln!(log, "chip ID {:02x?}", sid::chip_id()).ok();
+    let addr = sid::bd_addr();
     write!(log, "BD address from chip ID: ").ok();
     print_addr(log, addr);
     writeln!(log).ok();
@@ -229,18 +216,6 @@ fn eir_name(mut eir: &[u8]) -> Option<&[u8]> {
         eir = &rest[len - 1..];
     }
     None
-}
-
-/// A file sunxi-run put in DRAM at `addr`.
-#[allow(unsafe_code)]
-fn data(addr: usize) -> &'static [u8] {
-    // SAFETY: sunxi-run's `--data` wrote the length and then that many
-    // bytes at `addr`, in DRAM that U-Boot's SPL set up; nothing writes
-    // there while this program runs.
-    unsafe {
-        let len = core::ptr::read_volatile(addr as *const u32) as usize;
-        slice::from_raw_parts((addr + 4) as *const u8, len)
-    }
 }
 
 #[panic_handler]
