@@ -295,6 +295,32 @@ static BT_RX_COUNT: AtomicU32 = AtomicU32::new(0);
 static BT_RX_DROPPED: AtomicU32 = AtomicU32::new(0);
 static BT_TX_COUNT: AtomicU32 = AtomicU32::new(0);
 static BT_RESETS: AtomicU32 = AtomicU32::new(0);
+/// The chip's MAC address in the low 48 bits, and bit 63 once it is known.
+static ADDRESS: AtomicU64 = AtomicU64::new(0);
+const ADDRESS_KNOWN: u64 = 1 << 63;
+
+/// The access point's MAC address, once the runner has read it from the
+/// chip (before the link goes up); `None` until then.
+///
+/// embassy-net keeps the address the device had when the interface was
+/// added, and the runner only learns it after booting the chip, so set it
+/// on the interface once the link is up:
+///
+/// ```ignore
+/// iface.wait_link_up().await;
+/// if let Some(mac) = uwe5622_net::hardware_address() {
+///     iface.set_hardware_addr(HardwareAddress::Ethernet(EthernetAddress(mac)))?;
+/// }
+/// ```
+#[must_use]
+pub fn hardware_address() -> Option<[u8; 6]> {
+    let v = ADDRESS.load(Ordering::Acquire);
+    if v & ADDRESS_KNOWN == 0 {
+        return None;
+    }
+    let b = v.to_le_bytes();
+    Some([b[0], b[1], b[2], b[3], b[4], b[5]])
+}
 
 /// The counters so far.
 #[must_use]
@@ -417,6 +443,9 @@ impl Runner<'_> {
         }
         self.ch
             .set_hardware_address(ch::driver::HardwareAddress::Ethernet(info.mac));
+        let mut b = [0u8; 8];
+        b[..6].copy_from_slice(&info.mac);
+        ADDRESS.store(u64::from_le_bytes(b) | ADDRESS_KNOWN, Ordering::Release);
         self.ch.set_link_state(ch::driver::LinkState::Up);
         let mut bt = match &self.bt {
             Some((setup, pipes)) => Some(BtLink::new(setup, pipes)?),
