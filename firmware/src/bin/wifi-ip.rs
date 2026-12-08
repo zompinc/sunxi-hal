@@ -25,7 +25,7 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, IpAddress, IpCidr, Ipv4Address};
 use sunxi_hal::uwe5622_wifi::{self, Error, MAX_FRAME, Message, Wifi, event, kind};
 use sunxi_hal::wpa2::{self, GroupKey, Handshake, Rng, Step};
-use sunxi_hal::{memlog::MemLog, mmu, timer, uwe5622, watchdog, wifi_ini};
+use sunxi_hal::{block_on, memlog::MemLog, mmu, timer, uwe5622, watchdog, wifi_ini};
 
 sunxi_hal::entry!(main);
 
@@ -153,7 +153,7 @@ fn run(log: &mut MemLog) -> Result<(), Error> {
             security.run(device.wifi, ctx, mac, &events.borrow(), log)?;
         }
         events.borrow_mut().clear();
-        device.wifi.answer_addba(ctx, false)?;
+        block_on(device.wifi.answer_addba(ctx, false))?;
         if device.wifi.last_status() != 0 {
             writeln!(log, "last command status {}", device.wifi.last_status()).ok();
         }
@@ -204,8 +204,8 @@ fn start(log: &mut MemLog) -> Result<Option<Started>, Error> {
         writeln!(log, "at+armlog=0: {e:?}").ok();
     }
     let ini = wifi_ini::parse(core::str::from_utf8(data(WIFI_INI)).unwrap_or(""));
-    let info = wifi.bring_up(&ini, *b"00", &[WORLD_2G], |_| {})?;
-    let ctx = wifi.open_ap(info.mac, |_| {})?;
+    let info = block_on(wifi.bring_up(&ini, *b"00", &[WORLD_2G], |_| {}))?;
+    let ctx = block_on(wifi.open_ap(info.mac, |_| {}))?;
     // The boot's length varies with the SDIO transfers: mix it in.
     rng.mix(&info.mac);
     rng.mix(&timer::ticks().to_le_bytes());
@@ -225,12 +225,12 @@ fn start(log: &mut MemLog) -> Result<Option<Started>, Error> {
     let rsn = security.as_ref().map(|_| &wpa2::RSN_ELEMENT[..]);
     let mut template = [0u8; 192];
     let n = uwe5622_wifi::beacon(&mut template, info.mac, SSID, CHANNEL, rsn);
-    wifi.start_ap(ctx, &template[..n], |_| {})?;
+    block_on(wifi.start_ap(ctx, &template[..n], |_| {}))?;
     if let Some(s) = &security {
         // The group key after START_AP, as hostapd installs it
         // (docs/uwe5622-protocol.md section 11.7.1).
-        wifi.add_key(ctx, s.group.index, None, &s.group.key)?;
-        wifi.set_default_key(ctx, s.group.index)?;
+        block_on(wifi.add_key(ctx, s.group.index, None, &s.group.key))?;
+        block_on(wifi.set_default_key(ctx, s.group.index))?;
     }
     let m = info.mac;
     writeln!(
@@ -283,7 +283,7 @@ impl Security {
                 let had_keys = slot.as_ref().is_some_and(|p| p.handshake.done());
                 *slot = None;
                 if had_keys {
-                    wifi.delete_key(ctx, 0, Some(mac))?;
+                    block_on(wifi.delete_key(ctx, 0, Some(mac)))?;
                 }
             }
             if !joined {
@@ -293,12 +293,12 @@ impl Security {
             self.rng.mix(&mac);
             let Some(handshake) = Handshake::new(aa, mac, ies, self.rng.generate()) else {
                 writeln!(log, "station {} offers no WPA2-PSK with CCMP", Mac(mac)).ok();
-                wifi.del_station(ctx, mac, REASON_HANDSHAKE)?;
+                block_on(wifi.del_station(ctx, mac, REASON_HANDSHAKE))?;
                 continue;
             };
             let Some(free) = self.handshakes.iter_mut().find(|h| h.is_none()) else {
                 writeln!(log, "station {}: too many stations", Mac(mac)).ok();
-                wifi.del_station(ctx, mac, REASON_HANDSHAKE)?;
+                block_on(wifi.del_station(ctx, mac, REASON_HANDSHAKE))?;
                 continue;
             };
             *free = Some(Pending {
@@ -354,17 +354,17 @@ impl Security {
         match step {
             Step::Nothing => {}
             Step::Send(n) => {
-                if !wifi.send_frame(ctx, &out[..n])? {
+                if !block_on(wifi.send_frame(ctx, &out[..n]))? {
                     writeln!(log, "station {}: EAPOL not sent", Mac(mac)).ok();
                 }
             }
             Step::Install(tk) => {
-                wifi.add_key(ctx, 0, Some(mac), &tk)?;
+                block_on(wifi.add_key(ctx, 0, Some(mac), &tk))?;
                 writeln!(log, "station {} has its WPA2 keys", Mac(mac)).ok();
             }
             Step::Fail => {
                 writeln!(log, "station {}: WPA2 handshake failed", Mac(mac)).ok();
-                wifi.del_station(ctx, mac, REASON_HANDSHAKE)?;
+                block_on(wifi.del_station(ctx, mac, REASON_HANDSHAKE))?;
                 self.handshakes.iter_mut().for_each(|h| {
                     if h.as_ref().is_some_and(|p| p.handshake.station() == mac) {
                         *h = None;
@@ -814,7 +814,7 @@ impl phy::TxToken for Tx<'_> {
         let result = f(&mut frame[..len]);
         let c = self.wifi.credits();
         trace("tx", &frame[..len], c[0]);
-        match self.wifi.send_frame(self.ctx, &frame[..len]) {
+        match block_on(self.wifi.send_frame(self.ctx, &frame[..len])) {
             Ok(true) => {}
             Ok(false) => *self.dropped += 1,
             Err(e) => {

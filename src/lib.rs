@@ -40,3 +40,16 @@ pub mod uwe5622_wifi;
 pub mod watchdog;
 pub mod wifi_ini;
 pub mod wpa2;
+
+/// Runs `future` to completion on this core by polling it in a loop: for
+/// the async parts of drivers (such as [`uwe5622_wifi`]'s commands) in a
+/// program with no executor.
+pub fn block_on<F: core::future::Future>(future: F) -> F::Output {
+    let mut future = core::pin::pin!(future);
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    loop {
+        if let core::task::Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+            return value;
+        }
+    }
+}

@@ -389,8 +389,8 @@ impl Runner<'_> {
         uwe5622::at(&mut card, "at+armlog=0", &mut buf, &mut text, |_| {})?;
         let mut wifi = Wifi::new(card);
         let c = &self.config;
-        let info = wifi.bring_up(&c.ini, c.country, c.rules, |_| {})?;
-        let ctx = wifi.open_ap(info.mac, |_| {})?;
+        let info = wifi.bring_up(&c.ini, c.country, c.rules, |_| {}).await?;
+        let ctx = wifi.open_ap(info.mac, |_| {}).await?;
         let mut rng = Rng::new(&c.seed);
         // The boot's length varies with the SDIO transfers: mix it in.
         rng.mix(&info.mac);
@@ -408,12 +408,12 @@ impl Runner<'_> {
         let rsn = security.as_ref().map(|_| &wpa2::RSN_ELEMENT[..]);
         let mut template = [0u8; 192];
         let n = uwe5622_wifi::beacon(&mut template, info.mac, c.ssid, c.channel, rsn);
-        wifi.start_ap(ctx, &template[..n], |_| {})?;
+        wifi.start_ap(ctx, &template[..n], |_| {}).await?;
         if let Some(s) = &security {
             // The group key after START_AP, as hostapd installs it
             // (docs/uwe5622-protocol.md section 11.7.1).
-            wifi.add_key(ctx, s.group.index, None, &s.group.key)?;
-            wifi.set_default_key(ctx, s.group.index)?;
+            wifi.add_key(ctx, s.group.index, None, &s.group.key).await?;
+            wifi.set_default_key(ctx, s.group.index).await?;
         }
         self.ch
             .set_hardware_address(ch::driver::HardwareAddress::Ethernet(info.mac));
@@ -455,11 +455,12 @@ impl Runner<'_> {
             }
             count(&POLLS);
             POLL_US.fetch_add(timer::now_us() - poll_start, Ordering::Relaxed);
+            // Out of the cell: `run` waits for command replies.
+            let noted = events.take();
             if let Some(security) = security.as_mut() {
-                security.run(&mut wifi, ctx, info.mac, &events.borrow())?;
+                security.run(&mut wifi, ctx, info.mac, &noted).await?;
             }
-            events.borrow_mut().clear();
-            wifi.answer_addba(ctx, false)?;
+            wifi.answer_addba(ctx, false).await?;
 
             // Send what the stack has, while the chip has credit for it.
             while wifi.credits().iter().any(|&c| c != 0) {
@@ -467,7 +468,7 @@ impl Runner<'_> {
                     break;
                 };
                 busy = true;
-                send(&mut wifi, ctx, &frame)?;
+                send(&mut wifi, ctx, &frame).await?;
             }
             if busy {
                 embassy_futures::yield_now().await;
@@ -495,7 +496,7 @@ async fn idle(
         }
     };
     match select3(ch.tx(), host, Timer::after_micros(IDLE_US)).await {
-        Either3::First(frame) => send(wifi, ctx, &frame)?,
+        Either3::First(frame) => send(wifi, ctx, &frame).await?,
         Either3::Second(n) => {
             if let Some(bt) = bt.as_mut() {
                 bt.write(wifi.card(), &bytes[..n])?;
@@ -718,8 +719,8 @@ fn deliver(ch: &mut ch::Runner<'_>, frame: &[u8]) {
     }
 }
 
-fn send(wifi: &mut Wifi, ctx: u8, frame: &[u8]) -> Result<(), Error> {
-    if wifi.send_frame(ctx, frame)? {
+async fn send(wifi: &mut Wifi, ctx: u8, frame: &[u8]) -> Result<(), Error> {
+    if wifi.send_frame(ctx, frame).await? {
         count(&TX);
     } else {
         count(&TX_DROPPED);
@@ -752,7 +753,13 @@ impl Security {
     /// Starts a handshake for each station that joined, ends those of
     /// stations that left, answers EAPOL frames and sends messages again
     /// when they are due.
-    fn run(&mut self, wifi: &mut Wifi, ctx: u8, aa: [u8; 6], events: &Events) -> Result<(), Error> {
+    async fn run(
+        &mut self,
+        wifi: &mut Wifi,
+        ctx: u8,
+        aa: [u8; 6],
+        events: &Events,
+    ) -> Result<(), Error> {
         let now = timer::now_us();
         let mut out = [0u8; wpa2::MAX_EAPOL];
         for (joined, mac, ies) in events.stations() {
@@ -764,7 +771,7 @@ impl Security {
                 let had_keys = slot.as_ref().is_some_and(|p| p.handshake.done());
                 *slot = None;
                 if had_keys {
-                    wifi.delete_key(ctx, 0, Some(mac))?;
+                    wifi.delete_key(ctx, 0, Some(mac)).await?;
                 }
             }
             if !joined {
@@ -774,12 +781,12 @@ impl Security {
             self.rng.mix(&mac);
             let Some(handshake) = Handshake::new(aa, mac, ies, self.rng.generate()) else {
                 count(&REJECTED);
-                wifi.del_station(ctx, mac, REASON_HANDSHAKE)?;
+                wifi.del_station(ctx, mac, REASON_HANDSHAKE).await?;
                 continue;
             };
             let Some(free) = self.handshakes.iter_mut().find(|h| h.is_none()) else {
                 count(&REJECTED);
-                wifi.del_station(ctx, mac, REASON_HANDSHAKE)?;
+                wifi.del_station(ctx, mac, REASON_HANDSHAKE).await?;
                 continue;
             };
             *free = Some(Pending {
@@ -803,7 +810,7 @@ impl Security {
                 pending.due_us = now + EAPOL_RETRY_US;
             }
             let mac = pending.handshake.station();
-            self.act(wifi, ctx, mac, step, &out)?;
+            self.act(wifi, ctx, mac, step, &out).await?;
         }
         for i in 0..STATIONS {
             let Some(pending) = self.handshakes[i].as_mut() else {
@@ -817,13 +824,13 @@ impl Security {
             }
             pending.due_us = now + EAPOL_RETRY_US;
             let step = pending.handshake.resend(&self.group, &mut out);
-            self.act(wifi, ctx, mac, step, &out)?;
+            self.act(wifi, ctx, mac, step, &out).await?;
         }
         Ok(())
     }
 
     /// Does what a handshake step asks.
-    fn act(
+    async fn act(
         &mut self,
         wifi: &mut Wifi,
         ctx: u8,
@@ -833,14 +840,14 @@ impl Security {
     ) -> Result<(), Error> {
         match step {
             Step::Nothing => {}
-            Step::Send(n) => send(wifi, ctx, &out[..n])?,
+            Step::Send(n) => send(wifi, ctx, &out[..n]).await?,
             Step::Install(tk) => {
-                wifi.add_key(ctx, 0, Some(mac), &tk)?;
+                wifi.add_key(ctx, 0, Some(mac), &tk).await?;
                 count(&HANDSHAKES);
             }
             Step::Fail => {
                 count(&REJECTED);
-                wifi.del_station(ctx, mac, REASON_HANDSHAKE)?;
+                wifi.del_station(ctx, mac, REASON_HANDSHAKE).await?;
                 for h in &mut self.handshakes {
                     if h.as_ref().is_some_and(|p| p.handshake.station() == mac) {
                         *h = None;
@@ -893,11 +900,6 @@ impl Events {
     fn eapol_frames(&self) -> impl Iterator<Item = &[u8]> {
         self.eapol.iter().map(|(frame, n)| &frame[..*n])
     }
-
-    fn clear(&mut self) {
-        self.stations.clear();
-        self.eapol.clear();
-    }
 }
 
 /// A short fixed-capacity list, so the crate needs no allocator. A push
@@ -927,10 +929,5 @@ impl<T, const N: usize> List<T, N> {
 
     fn iter(&self) -> impl Iterator<Item = &T> {
         self.items[..self.len].iter().flatten()
-    }
-
-    fn clear(&mut self) {
-        self.items.iter_mut().for_each(|i| *i = None);
-        self.len = 0;
     }
 }
