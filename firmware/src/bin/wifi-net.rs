@@ -152,7 +152,8 @@ async fn start(spawner: Spawner) {
     iface.wait_link_up().await;
     writeln!(
         uart,
-        "WIFI AP READY: WPA2 network sunxi-hal on channel {CHANNEL}, {ADDRESS} after {} ms",
+        "WIFI AP READY: WPA2 network sunxi-hal on channel {CHANNEL}, {ADDRESS} at {} after {} ms",
+        iface.hardware_addr(),
         (timer::now_us() - started) / 1000
     )
     .ok();
