@@ -1305,7 +1305,7 @@ dependencies = [
 [[package]]
 name = "wpa2-ap"
 version = "0.1.0"
-source = "git+https://github.com/zompinc/wpa2-ap?rev=d77df31db65737f6a7aa893471ce091002a16f65#d77df31db65737f6a7aa893471ce091002a16f65"
+source = "git+https://github.com/zompinc/wpa2-ap?rev=d83e730f0b5b6e4e4de4ac7f9e2aaf45f949c07c#d83e730f0b5b6e4e4de4ac7f9e2aaf45f949c07c"
 dependencies = [
  "aes-kw",
  "hmac",

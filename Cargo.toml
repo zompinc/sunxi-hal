@@ -22,7 +22,7 @@ critical-section  = { version = "1.2", optional = true, features = ["restore-sta
 sha2              = { version = "0.11", default-features = false }
 # WPA2-PSK for the `net` access point: the PMK, the four-way handshake and
 # the group key, shared with rockchip-hal. Not on crates.io yet.
-wpa2-ap           = { git = "https://github.com/zompinc/wpa2-ap", rev = "d77df31db65737f6a7aa893471ce091002a16f65", optional = true }
+wpa2-ap           = { git = "https://github.com/zompinc/wpa2-ap", rev = "d83e730f0b5b6e4e4de4ac7f9e2aaf45f949c07c", optional = true }
 # The `embassy` feature: the executor, a time driver on the generic timer
 # at embassy-time's 1 MHz tick (as rpi-hal has), and the timer queue it
 # keeps.
