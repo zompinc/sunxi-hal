@@ -15,7 +15,7 @@
 #![no_main]
 
 use core::fmt::Write;
-use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
+use embedded_storage::nor_flash::{NorFlash as _, ReadNorFlash};
 use sha2::{Digest as _, Sha256};
 use sunxi_hal::{
     memlog::MemLog,
@@ -123,7 +123,14 @@ fn write_check(flash: &mut SpiNor) -> Result<(), &'static str> {
     flash.write(SCRATCH + 200, second).map_err(|_| "program")?;
     flash.read(SCRATCH, &mut sector).map_err(|_| "read")?;
     let written = sector == pattern;
-    flash.erase(SCRATCH, SCRATCH + 4096).map_err(|_| "erase")?;
+    // The way async code erases: start it, then poll between other work.
+    flash.start_erase(SCRATCH).map_err(|_| "erase")?;
+    let t0 = timer::now_us();
+    while flash.is_busy().map_err(|_| "status")? {
+        if timer::now_us() - t0 > 2_000_000 {
+            return Err("the erase did not finish in 2 s");
+        }
+    }
     flash.read(SCRATCH, &mut sector).map_err(|_| "read")?;
     let blank = sector.iter().all(|&b| b == 0xFF);
     match (written, blank) {

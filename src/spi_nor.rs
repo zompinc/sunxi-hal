@@ -145,6 +145,13 @@ impl SpiNor {
     /// Sends a write-enable, then `header` and `data` under one chip select,
     /// and waits for the chip to finish.
     fn program(&mut self, header: [u8; 4], data: &[u8], timeout_us: u64) -> Result<(), Error> {
+        self.send_program(header, data)?;
+        self.wait_ready(timeout_us)
+    }
+
+    /// Sends a write-enable, then `header` and `data` under one chip
+    /// select, without waiting for the chip.
+    fn send_program(&mut self, header: [u8; 4], data: &[u8]) -> Result<(), Error> {
         self.command(&[WRITE_ENABLE], &mut [])?;
         self.spi.select(true);
         let result = self
@@ -152,8 +159,30 @@ impl SpiNor {
             .transfer(&header, &mut [])
             .and_then(|()| self.spi.transfer(data, &mut []));
         self.spi.select(false);
-        result?;
-        self.wait_ready(timeout_us)
+        Ok(result?)
+    }
+
+    /// Starts erasing the 4 KiB sector at `offset` and returns at once, so
+    /// async code can wait for [`is_busy`](Self::is_busy) to clear with a
+    /// timer instead of blocking for the erase (up to about 400 ms).
+    /// Nothing else may be sent to the chip until then.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotAligned`] or [`Error::OutOfBounds`] for a bad `offset`,
+    /// or [`Error::Spi`].
+    pub fn start_erase(&mut self, offset: u32) -> Result<(), Error> {
+        nor_flash::check_erase(self, offset, offset.saturating_add(4096))?;
+        self.send_program(header(SECTOR_ERASE, offset as usize), &[])
+    }
+
+    /// Whether an erase or program is still running.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Spi`].
+    pub fn is_busy(&mut self) -> Result<bool, Error> {
+        Ok(self.status()? & STATUS_BUSY != 0)
     }
 }
 
