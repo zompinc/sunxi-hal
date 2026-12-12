@@ -1032,7 +1032,9 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
+ "embedded-storage",
  "nerdbank-gitversioning",
+ "sha2",
  "static_cell",
  "sunxi-hal",
 ]
