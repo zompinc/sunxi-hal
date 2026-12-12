@@ -53,6 +53,9 @@ pub mod function {
     pub const PH_UART0: u8 = 2;
     /// PG0 to PG5: MMC1 (SDIO) clock, command and data 0 to 3.
     pub const PG_MMC1: u8 = 2;
+    /// PC0, PC2, PC3 and PC4: SPI0 clock, MOSI, chip select 0 and MISO
+    /// (the board's SPI NOR flash).
+    pub const PC_SPI0: u8 = 4;
     /// PG10: the RTC's 32 kHz clock output (X32KFOUT).
     pub const PG_X32KFOUT: u8 = 3;
     /// The reset state: the pin's input and output are off.
