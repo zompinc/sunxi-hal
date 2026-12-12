@@ -72,6 +72,21 @@ cargo run --release --bin spi-flash -- --until "SPI DUMP OK" --fail FAILED --tim
 
 The program prints the copy's SHA-256 to compare with the file's. Saving 16 MiB over FEL takes about 80 s.
 
+### Booting from the SPI flash
+
+With no bootable SD card, the boot ROM boots the SPI flash: U-Boot's SPL (built by `scripts/build-spl.ps1`) sets up DRAM, loads the program from 1 MiB and starts it, as `sunxi-run` does over FEL. `sunxi-run --image` builds the flash image from a program and the same `--data` files it would load (layout in `src/flash_boot.rs`), and the spi-write program writes it, rewriting only sectors that changed:
+
+```sh
+cd firmware
+cargo build --release --bins
+A=../artifacts
+sunxi-run ../target/aarch64-unknown-none-softfloat/release/wifi-net --image flash.img \
+  --data 0x41000000=$A/uwe5622/wcnmodem.bin --data 0x41200000=$A/uwe5622/wifi_2355b001_1ant.ini
+cargo run --release --bin spi-write -- --data 0x44000000=flash.img --until "SPI WRITE OK" --fail FAILED --timeout 300
+```
+
+A program that needs its files calls `flash_boot::load_files()` first: booted from flash, it copies them to where `--data` would have put them. Remove the SD card to boot the flash; with the card in, the board goes to FEL as before. Back the flash up first (above): this replaces the factory U-Boot.
+
 ### WinUSB for FEL (Windows, once)
 
 With the board in FEL, the PC sees a USB device `1f3a:efe8` with no driver. Bind WinUSB to it once with [Zadig](https://zadig.akeo.ie/) (Options, List All Devices). `sunxi-run` talks to it through `nusb`, with no libusb or sunxi-tools needed.

@@ -234,7 +234,11 @@ impl NorFlash for SpiNor {
             // Up to the end of the page `at` is in.
             let n = (PAGE - at % PAGE).min(rest.len());
             let (now, later) = rest.split_at(n);
-            self.program(header(PAGE_PROGRAM, at), now, PAGE_TIMEOUT_US)?;
+            // Programming only clears bits, so all-FF bytes would change
+            // nothing: skip them (most of an image's padding).
+            if now.iter().any(|&b| b != 0xFF) {
+                self.program(header(PAGE_PROGRAM, at), now, PAGE_TIMEOUT_US)?;
+            }
             at += n;
             rest = later;
         }

@@ -5,6 +5,7 @@
 //! ```text
 //! sunxi-run <elf> [--port PORT] [--core N] [--data ADDR=FILE]... [--until TEXT[|TEXT...]]
 //!           [--fail TEXT[|TEXT...]] [--timeout SECONDS] [--read ADDR+LEN=FILE]...
+//! sunxi-run <elf> --image FILE [--data ADDR=FILE]...
 //! sunxi-run --version
 //! ```
 //!
@@ -37,6 +38,13 @@
 //! over FEL once an `--until` line has arrived: what a program left in
 //! memory, such as a copy of the SPI flash. It needs FEL running, so the
 //! program must run on core 1 to 3.
+//!
+//! `--image FILE` touches no board: it writes an SPI flash image to boot
+//! the program from, laid out as `sunxi_hal::flash_boot` describes. U-Boot's
+//! SPL (`SUNXI_SPL`, built with SPI boot by scripts/build-spl.ps1) at 0, the
+//! program as a U-Boot legacy image at 1 MiB, and the `--data` files with
+//! their table at 9 MiB, for the program to copy where `--data` would have
+//! put them. Write it with the spi-write program.
 
 mod fel;
 
@@ -69,6 +77,7 @@ struct Args {
     data: Vec<(u32, String)>,
     read: Vec<(u32, u32, String)>,
     fail: Vec<String>,
+    image: Option<String>,
     port: Option<String>,
     until: Vec<String>,
     timeout: Duration,
@@ -85,6 +94,7 @@ fn parse_args() -> Result<Args> {
     let mut data = Vec::new();
     let mut read = Vec::new();
     let mut fail = Vec::new();
+    let mut image = None;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -112,6 +122,7 @@ fn parse_args() -> Result<Args> {
                     path.to_owned(),
                 ));
             }
+            "--image" => image = Some(value("--image")?),
             "--fail" => fail = value("--fail")?.split('|').map(String::from).collect(),
             "--core" => {
                 let s = value("--core")?;
@@ -140,6 +151,7 @@ fn parse_args() -> Result<Args> {
         data,
         read,
         fail,
+        image,
         elf: elf.ok_or("usage: sunxi-run <elf> [--port PORT] [--until TEXT] [--timeout S]")?,
         port,
         until,
@@ -301,6 +313,113 @@ fn data_image(path: &str) -> Result<Vec<u8>> {
     Ok(image)
 }
 
+/// The SPI flash layout, as `sunxi_hal::flash_boot` has it.
+const FLASH_SLOT_A: usize = 0x10_0000;
+const FLASH_SLOT_SIZE: usize = 0x40_0000;
+const FLASH_FILES: usize = 0x90_0000;
+const FLASH_FILES_SIZE: usize = 0x20_0000;
+const FLASH_MAX_FILES: usize = 16;
+
+/// Writes the SPI flash image that boots `program` (see `--image`).
+fn flash_image(program: &Program, data: &[(u32, String)], path: &str) -> Result<()> {
+    let spl_path = env::var("SUNXI_SPL").map_err(|_| "--image needs SUNXI_SPL, U-Boot's SPL")?;
+    let spl = std::fs::read(&spl_path).map_err(|e| format!("{spl_path}: {e}"))?;
+    if spl.get(4..12) != Some(b"eGON.BT0") || spl.len() > FLASH_SLOT_A {
+        return Err(format!(
+            "{spl_path}: not a U-Boot SPL with an eGON.BT0 header"
+        ));
+    }
+    if !DRAM_RANGE.contains(&u64::from(program.base)) {
+        return Err("--image needs a program that runs from DRAM".into());
+    }
+    if 64 + program.image.len() > FLASH_SLOT_SIZE {
+        return Err("the program does not fit its 4 MiB slot".into());
+    }
+    if data.len() > FLASH_MAX_FILES {
+        return Err(format!("at most {FLASH_MAX_FILES} --data files"));
+    }
+
+    let mut out = spl;
+    out.resize(FLASH_SLOT_A, 0xFF);
+    out.extend(legacy_image(program));
+    out.resize(FLASH_FILES, 0xFF);
+
+    // The table, then each file's bytes, 4-byte aligned.
+    let mut table = b"SXFL".to_vec();
+    table.extend(u32::try_from(data.len()).expect("16 files").to_le_bytes());
+    let mut bytes = Vec::new();
+    let mut offset = 8 + 12 * FLASH_MAX_FILES;
+    for (addr, file) in data {
+        let content = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+        for word in [*addr as usize, content.len(), offset] {
+            table.extend(u32::try_from(word).expect("under 4 GiB").to_le_bytes());
+        }
+        offset += content.len().next_multiple_of(4);
+        bytes.extend(&content);
+        bytes.resize(bytes.len().next_multiple_of(4), 0xFF);
+    }
+    if offset > FLASH_FILES_SIZE {
+        return Err("the --data files do not fit the 2 MiB file area".into());
+    }
+    table.resize(8 + 12 * FLASH_MAX_FILES, 0xFF);
+    out.extend(table);
+    out.extend(bytes);
+    std::fs::write(path, &out).map_err(|e| format!("{path}: {e}"))?;
+    eprintln!(
+        "sunxi-run: wrote {path}: {} bytes (SPL, the program at {FLASH_SLOT_A:#x}, {} files at {FLASH_FILES:#x})",
+        out.len(),
+        data.len()
+    );
+    Ok(())
+}
+
+/// The program as a U-Boot legacy image: a 64-byte big-endian header (magic,
+/// header CRC, time, size, load address, entry, data CRC, then OS U-Boot,
+/// architecture Arm64, type firmware, no compression, and a name), then
+/// the program. U-Boot's SPL loads it to the load address and jumps to the
+/// entry point.
+fn legacy_image(program: &Program) -> Vec<u8> {
+    const MAGIC: u32 = 0x2705_1956;
+    const OS_U_BOOT: u8 = 17;
+    const ARCH_ARM64: u8 = 22;
+    const TYPE_FIRMWARE: u8 = 5;
+    let size = u32::try_from(program.image.len()).expect("checked against the slot");
+    let header = |header_crc: u32| {
+        let mut h = Vec::with_capacity(64);
+        for word in [
+            MAGIC,
+            header_crc,
+            0,
+            size,
+            program.base,
+            program.entry,
+            crc32(&program.image),
+        ] {
+            h.extend(word.to_be_bytes());
+        }
+        h.extend([OS_U_BOOT, ARCH_ARM64, TYPE_FIRMWARE, 0]);
+        let mut name = [0u8; 32];
+        name[..9].copy_from_slice(b"sunxi-hal");
+        h.extend(name);
+        h
+    };
+    let mut image = header(crc32(&header(0)));
+    image.extend(&program.image);
+    image
+}
+
+/// CRC-32 (IEEE, as zlib computes it), bit by bit: the images are small.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
 /// How much of the program each read-back reads.
 const READBACK_CHUNK: usize = 64 * 1024;
 
@@ -459,6 +578,10 @@ fn console(
 fn run() -> Result<bool> {
     let args = parse_args()?;
     let program = load_elf(&args.elf)?;
+    if let Some(path) = &args.image {
+        flash_image(&program, &args.data, path)?;
+        return Ok(true);
+    }
     let data = args
         .data
         .iter()
@@ -586,5 +709,16 @@ fn main() -> ExitCode {
             eprintln!("sunxi-run: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crc32;
+
+    #[test]
+    fn crc32_check_value() {
+        // The standard check value for CRC-32/ISO-HDLC.
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     }
 }

@@ -16,6 +16,7 @@ pub mod ccu;
 mod critical;
 #[cfg(feature = "embassy")]
 pub mod embassy;
+pub mod flash_boot;
 pub mod gpio;
 pub mod irq;
 pub mod memlog;
