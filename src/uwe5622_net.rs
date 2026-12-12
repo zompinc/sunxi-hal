@@ -910,12 +910,17 @@ impl Security {
     }
 }
 
+/// The most of a station's association IEs kept. The handshake needs the
+/// RSN element wherever it is: a T90 Android tablet sends 230 bytes of
+/// IEs, with the RSN element after byte 128.
+const MAX_IES: usize = 512;
+
 /// Station joins and leaves, and EAPOL frames, from one round of
 /// [`Wifi::receive`], for [`Security::run`] once the round is over.
 #[derive(Default)]
 struct Events {
     /// Joined (true) or left, the station, its association IEs.
-    stations: List<(bool, [u8; 6], [u8; 128], usize), 4>,
+    stations: List<(bool, [u8; 6], [u8; MAX_IES], usize), 4>,
     eapol: List<([u8; wpa2::MAX_EAPOL], usize), 4>,
 }
 
@@ -929,7 +934,7 @@ impl Events {
         mac.copy_from_slice(&p[1..7]);
         let len = usize::from(u16::from_le_bytes([p[7], p[8]]));
         let ies = &p[9..p.len().min(9 + len)];
-        let mut copy = [0u8; 128];
+        let mut copy = [0u8; MAX_IES];
         let n = ies.len().min(copy.len());
         copy[..n].copy_from_slice(&ies[..n]);
         self.stations.push((p[0] == 1, mac, copy, n));
