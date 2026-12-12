@@ -27,6 +27,10 @@ embassy-sync    = "0.8"
 # the Android Auto app uses, and static storage for its tasks.
 embassy-net     = { version = "0.9.1", features = ["tcp", "tcp-listener", "ipv4", "medium-ethernet", "dhcpv4-server", "icmp-ping-reply"] }
 static_cell     = "2.1.1"
+# spi-flash: the flash through the traits its users share, and the digest
+# of the copy it reads.
+embedded-storage = "0.3"
+sha2            = { version = "0.11", default-features = false }
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so
