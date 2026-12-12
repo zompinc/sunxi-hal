@@ -28,6 +28,8 @@ pub mod rt;
 pub mod rtc;
 pub mod sdio;
 pub mod sid;
+pub mod spi;
+pub mod spi_nor;
 pub mod sunxi_run;
 pub mod timer;
 pub mod uart;

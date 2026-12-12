@@ -130,3 +130,22 @@ pub fn enable_ce() {
     mmio::modify(CE_BGR, 0, 1 << 16);
     mmio::modify(MBUS_GATES, 0, MBUS_CE);
 }
+
+/// SPI0's module clock: source in bits 26:24 (0 is the 24 MHz oscillator),
+/// divider N (1, 2, 4 or 8) in bits 9:8, divider M (1 to 16) in bits 3:0,
+/// and the gate in bit 31.
+const SPI0_CLK: usize = BASE + 0x940;
+/// The SPI bus gate and reset register: bit `n` gates SPI `n`, bit `16 + n`
+/// releases its reset.
+const SPI_BGR: usize = BASE + 0x96C;
+
+/// Clocks SPI0 from the 24 MHz oscillator undivided, opens its bus gate and
+/// takes it out of reset, from its reset state each time. The controller
+/// divides the clock further for the bus.
+pub fn enable_spi0() {
+    mmio::write(SPI0_CLK, 0);
+    mmio::write(SPI0_CLK, 1 << 31);
+    mmio::modify(SPI_BGR, 1 | (1 << 16), 0);
+    mmio::modify(SPI_BGR, 0, 1);
+    mmio::modify(SPI_BGR, 0, 1 << 16);
+}

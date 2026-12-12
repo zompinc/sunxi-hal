@@ -22,3 +22,17 @@ pub(crate) fn write(addr: usize, value: u32) {
 pub(crate) fn modify(addr: usize, clear: u32, set: u32) {
     write(addr, (read(addr) & !clear) | set);
 }
+
+#[inline]
+#[allow(unsafe_code)]
+pub(crate) fn read8(addr: usize) -> u8 {
+    // SAFETY: as for `read`; byte registers (FIFO ports) need no alignment.
+    unsafe { ptr::read_volatile(addr as *const u8) }
+}
+
+#[inline]
+#[allow(unsafe_code)]
+pub(crate) fn write8(addr: usize, value: u8) {
+    // SAFETY: as for `read8`.
+    unsafe { ptr::write_volatile(addr as *mut u8, value) }
+}
