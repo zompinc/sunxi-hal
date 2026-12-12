@@ -996,8 +996,6 @@ dependencies = [
 name = "sunxi-hal"
 version = "0.1.0"
 dependencies = [
- "aes",
- "aes-kw",
  "critical-section",
  "embassy-executor",
  "embassy-futures",
@@ -1009,10 +1007,9 @@ dependencies = [
  "embassy-usb-driver",
  "embedded-io",
  "embedded-io-async",
- "hmac",
  "log",
- "sha1",
  "sha2",
+ "wpa2-ap",
 ]
 
 [[package]]
@@ -1303,6 +1300,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
+]
+
+[[package]]
+name = "wpa2-ap"
+version = "0.1.0"
+source = "git+https://github.com/zompinc/wpa2-ap?rev=d83e730f0b5b6e4e4de4ac7f9e2aaf45f949c07c#d83e730f0b5b6e4e4de4ac7f9e2aaf45f949c07c"
+dependencies = [
+ "aes-kw",
+ "hmac",
+ "sha1",
 ]
 
 [[package]]
