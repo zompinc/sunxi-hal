@@ -31,6 +31,7 @@ sunxi-hal {} wifi-net",
         env!("FIRMWARE_VERSION")
     )
     .ok();
+    net_test::load_flash_files(&mut uart);
     watchdog::start(16_000);
     embassy::run(|spawner| {
         spawner.spawn(console().unwrap());

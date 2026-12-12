@@ -16,7 +16,24 @@ use static_cell::{ConstStaticCell, StaticCell};
 use sunxi_hal::uwe5622_net::{
     self, CA_5G_1, Config, NetDriver, RX_BUF_ALIGN, RX_BUF_SIZE, Runner, WORLD_2G,
 };
-use sunxi_hal::{embassy, sunxi_run, timer, uart::Uart0, watchdog, wifi_ini};
+use sunxi_hal::{embassy, flash_boot, sunxi_run, timer, uart::Uart0, watchdog, wifi_ini};
+
+/// Booted from flash, copies the files from it to where `sunxi-run --data`
+/// would put them, and says so on the console.
+///
+/// # Panics
+///
+/// If the files cannot be loaded: nothing works without the firmware.
+pub fn load_flash_files(uart: &mut Uart0) {
+    timer::init();
+    match flash_boot::load_files() {
+        Ok(0) => {}
+        Ok(n) => {
+            writeln!(uart, "booted from flash; {n} files loaded").ok();
+        }
+        Err(e) => panic!("FAILED to load files from flash: {e:?}"),
+    }
+}
 
 /// Where sunxi-run's `--data` puts each file: its length, then its bytes.
 const FIRMWARE: usize = 0x4100_0000;
