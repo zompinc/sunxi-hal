@@ -24,6 +24,8 @@ sha1              = { version = "0.11", default-features = false }
 hmac              = { version = "0.13", default-features = false }
 aes               = { version = "0.9", default-features = false }
 aes-kw            = { version = "0.3", default-features = false }
+# SHA-256 for the UWE5622's bind-verify answer and the BD address.
+sha2              = { version = "0.11", default-features = false }
 # The `embassy` feature: the executor, a time driver on the generic timer
 # at embassy-time's 1 MHz tick (as rpi-hal has), and the timer queue it
 # keeps.

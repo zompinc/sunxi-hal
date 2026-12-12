@@ -12,6 +12,7 @@
 use crate::gpio::{self, Port, Pull, function};
 use crate::sdio::{self, Addressing, Sdio};
 use crate::{ccu, rtc, timer};
+use sha2::{Digest as _, Sha256};
 
 /// Function 1's block size.
 pub const BLOCK_SIZE: u16 = 840;
@@ -221,7 +222,7 @@ fn ch(a: u8, b: u8, c: u8) -> u8 {
 /// 36 bytes from 4: each quarter of the seed's SHA-256 digest, followed by
 /// that seed byte.
 fn expand(seed: [u8; 4]) -> [u8; 36] {
-    let digest = crate::sha256::digest_short(&seed);
+    let digest = Sha256::digest(seed);
     let mut out = [0u8; 36];
     for j in 0..4 {
         out[9 * j..9 * j + 8].copy_from_slice(&digest[8 * j..8 * j + 8]);

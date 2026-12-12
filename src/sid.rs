@@ -1,5 +1,7 @@
 //! The SID: the SoC's eFuse block, and what is derived from its chip ID.
 
+use sha2::{Digest as _, Sha256};
+
 /// The 16-byte chip ID, at the start of the SID's eFuse area.
 const CHIP_ID: usize = 0x0300_6200;
 
@@ -18,6 +20,6 @@ pub fn chip_id() -> [u8; 16] {
 /// byte first, as HCI wants it.
 #[must_use]
 pub fn bd_addr() -> [u8; 6] {
-    let digest = crate::sha256::digest_short(&chip_id());
+    let digest = Sha256::digest(chip_id());
     core::array::from_fn(|i| digest[11 - i])
 }
