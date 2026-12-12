@@ -3,7 +3,8 @@
 //! `AArch64`, then shows the console with timestamps.
 //!
 //! ```text
-//! sunxi-run <elf> [--port PORT] [--core N] [--data ADDR=FILE]... [--until TEXT[|TEXT...]] [--timeout SECONDS]
+//! sunxi-run <elf> [--port PORT] [--core N] [--data ADDR=FILE]... [--until TEXT[|TEXT...]]
+//!           [--fail TEXT[|TEXT...]] [--timeout SECONDS] [--read ADDR+LEN=FILE]...
 //! sunxi-run --version
 //! ```
 //!
@@ -16,7 +17,8 @@
 //! The console port comes from `--port`, else `SUNXI_PORT`, else the only USB
 //! serial port present. Without `--until` the console runs until Ctrl-C; with
 //! it, the runner exits 0 on the first line containing one of the texts and 1
-//! if `--timeout` (default 30 s) passes first.
+//! if `--timeout` (default 30 s) passes first, or a line contains one of the
+//! `--fail` texts.
 //!
 //! With `--core 1` (to 3) the program runs on that core instead, and the boot
 //! ROM's FEL code goes on running on core 0. A program that writes to the
@@ -30,6 +32,11 @@
 //! little-endian 32-bit word at `ADDR`, then its bytes from `ADDR + 4`.
 //! Addresses in DRAM have U-Boot's SPL set DRAM up first, as a program there
 //! does.
+//!
+//! `--read ADDR+LEN=FILE` saves `LEN` bytes of memory at `ADDR` to a file
+//! over FEL once an `--until` line has arrived: what a program left in
+//! memory, such as a copy of the SPI flash. It needs FEL running, so the
+//! program must run on core 1 to 3.
 
 mod fel;
 
@@ -60,6 +67,8 @@ type Result<T> = std::result::Result<T, String>;
 struct Args {
     elf: String,
     data: Vec<(u32, String)>,
+    read: Vec<(u32, u32, String)>,
+    fail: Vec<String>,
     port: Option<String>,
     until: Vec<String>,
     timeout: Duration,
@@ -74,6 +83,8 @@ fn parse_args() -> Result<Args> {
     let mut timeout = Duration::from_secs(30);
     let mut core = None;
     let mut data = Vec::new();
+    let mut read = Vec::new();
+    let mut fail = Vec::new();
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -87,11 +98,21 @@ fn parse_args() -> Result<Args> {
                 let (addr, path) = s
                     .split_once('=')
                     .ok_or(format!("--data {s}: expected ADDR=FILE"))?;
-                let addr = addr.trim_start_matches("0x").replace('_', "");
-                let addr = u32::from_str_radix(&addr, 16)
-                    .map_err(|_| format!("--data {s}: the address is not hex"))?;
+                let addr = hex(addr).ok_or(format!("--data {s}: the address is not hex"))?;
                 data.push((addr, path.to_owned()));
             }
+            "--read" => {
+                let s = value("--read")?;
+                let bad = || format!("--read {s}: expected ADDR+LEN=FILE, in hex");
+                let (range, path) = s.split_once('=').ok_or_else(bad)?;
+                let (addr, len) = range.split_once('+').ok_or_else(bad)?;
+                read.push((
+                    hex(addr).ok_or_else(bad)?,
+                    hex(len).ok_or_else(bad)?,
+                    path.to_owned(),
+                ));
+            }
+            "--fail" => fail = value("--fail")?.split('|').map(String::from).collect(),
             "--core" => {
                 let s = value("--core")?;
                 core = Some(
@@ -112,14 +133,24 @@ fn parse_args() -> Result<Args> {
             _ => return Err(format!("unexpected argument {arg}")),
         }
     }
+    if !read.is_empty() && until.is_empty() {
+        return Err("--read needs --until, to know when the memory is ready".into());
+    }
     Ok(Args {
         data,
+        read,
+        fail,
         elf: elf.ok_or("usage: sunxi-run <elf> [--port PORT] [--until TEXT] [--timeout S]")?,
         port,
         until,
         timeout,
         core,
     })
+}
+
+/// A hex number, with or without `0x` and `_` separators.
+fn hex(s: &str) -> Option<u32> {
+    u32::from_str_radix(&s.trim_start_matches("0x").replace('_', ""), 16).ok()
 }
 
 /// A program as FEL loads it: its loadable segments laid out from the lowest
@@ -393,8 +424,14 @@ impl Console {
     }
 }
 
-/// Prints console lines; returns whether a line matched `until`.
-fn console(source: &mut Console, until: &[String], timeout: Duration) -> Result<bool> {
+/// Prints console lines; returns whether a line matched `until` before
+/// `timeout` passed or a line matched `fail`.
+fn console(
+    source: &mut Console,
+    until: &[String],
+    fail: &[String],
+    timeout: Duration,
+) -> Result<bool> {
     let start = Instant::now();
     let mut line = Vec::new();
     while until.is_empty() || start.elapsed() < timeout {
@@ -403,6 +440,9 @@ fn console(source: &mut Console, until: &[String], timeout: Duration) -> Result<
                 b'\n' => {
                     let text = String::from_utf8_lossy(&line);
                     println!("[{:8.3}] {text}", start.elapsed().as_secs_f64());
+                    if fail.iter().any(|f| text.contains(f.as_str())) {
+                        return Ok(false);
+                    }
                     if until.iter().any(|u| text.contains(u.as_str())) {
                         return Ok(true);
                     }
@@ -487,6 +527,7 @@ fn run() -> Result<bool> {
             console(
                 &mut Console::Serial(port),
                 &["\u{0}".to_owned()],
+                &[],
                 Duration::from_secs(1),
             )?;
         }
@@ -497,7 +538,41 @@ fn run() -> Result<bool> {
         (None, Some(port)) => Console::Serial(port),
         (None, None) => unreachable!("a program without a memory console needs the port"),
     };
-    console(&mut source, &args.until, args.timeout)
+    if !console(&mut source, &args.until, &args.fail, args.timeout)? {
+        return Ok(false);
+    }
+    if args.read.is_empty() {
+        return Ok(true);
+    }
+    let Console::Memory { fel, .. } = &mut source else {
+        return Err("--read needs FEL: run the program on core 1 to 3".into());
+    };
+    for (addr, len, path) in &args.read {
+        save(fel, *addr, *len, path)?;
+    }
+    Ok(true)
+}
+
+/// Writes `len` bytes of memory at `addr` to `path`, read in pieces.
+fn save(fel: &mut fel::Fel, addr: u32, len: u32, path: &str) -> Result<()> {
+    let start = Instant::now();
+    let mut bytes = Vec::with_capacity(len as usize);
+    let chunk = u32::try_from(READBACK_CHUNK).expect("64 KiB");
+    let mut at = 0;
+    while at < len {
+        let n = chunk.min(len - at);
+        bytes.extend(
+            fel.read(addr + at, n as usize)
+                .map_err(|e| format!("reading {:#x}: {e}", addr + at))?,
+        );
+        at += n;
+    }
+    std::fs::write(path, &bytes).map_err(|e| format!("{path}: {e}"))?;
+    eprintln!(
+        "sunxi-run: saved {len:#x} bytes from {addr:#x} to {path} in {:.1} s",
+        start.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
 
 fn main() -> ExitCode {
