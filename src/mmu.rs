@@ -86,7 +86,7 @@ pub fn enable() {
     // current, as every access so far was uncached.
     unsafe {
         set_smpen();
-        invalidate_data_cache();
+        by_set_way(None);
         match current_el() {
             3 => core::arch::asm!(
                 "msr mair_el3, {mair}",
@@ -243,17 +243,56 @@ unsafe fn set_smpen() {
     }
 }
 
-/// Invalidates every data and unified cache, level by level, by set and
-/// way, discarding what they hold.
+/// Turns the MMU and the data cache off again, first writing back every
+/// dirty line, so memory holds what the program wrote: for a program that
+/// starts another with the caches off, as boot-select does. The
+/// instruction cache stays on. Does nothing if the MMU is off.
+pub fn disable() {
+    let current = sctlr();
+    if current & 1 == 0 {
+        return;
+    }
+    let off = current & !(1 | 1 << 2);
+    // SAFETY: the identity map means execution continues unchanged with
+    // the MMU off; `by_set_way` turns the cache off and cleans it in one
+    // go, so memory is current again before the next memory access.
+    unsafe { by_set_way(Some(off)) };
+}
+
+/// Walks every data and unified cache, level by level, by set and way.
+/// With `None`, invalidates each line, discarding what it holds. With
+/// `Some(sctlr)`, first writes `sctlr` (with the data cache off) to the
+/// current level's SCTLR, then cleans and invalidates each line, all in
+/// one block of registers-only code: once the cache is off, memory may lag
+/// behind it until the clean, so no memory access may come in between.
 ///
 /// # Safety
 ///
-/// Call only with the data cache off and memory current: a dirty line is
-/// lost.
-unsafe fn invalidate_data_cache() {
-    // SAFETY: the caller guarantees nothing in the caches is needed.
+/// With `None`, call only with the data cache off and memory current, as
+/// a dirty line is lost. With `Some`, `sctlr` must keep the program
+/// running (an identity map makes turning the MMU off safe).
+unsafe fn by_set_way(disable: Option<u64>) {
+    // SAFETY: the caller guarantees the cache is off or turned off here,
+    // and, when the lines are only invalidated, that nothing in them is
+    // needed. SCTLR is written only at the level the core is at.
     unsafe {
         core::arch::asm!(
+            "cbz {off}, 9f",
+            "mrs {t}, CurrentEL",
+            "cmp {t}, #(3 << 2)",
+            "b.ne 10f",
+            "msr sctlr_el3, {off}",
+            "b 12f",
+            "10:",
+            "cmp {t}, #(2 << 2)",
+            "b.ne 11f",
+            "msr sctlr_el2, {off}",
+            "b 12f",
+            "11:",
+            "msr sctlr_el1, {off}",
+            "12:",
+            "isb",
+            "9:",
             "mrs {clidr}, clidr_el1",
             // Twice the level of coherence: the levels to walk.
             "ubfx {loc}, {clidr}, #24, #3",
@@ -286,7 +325,12 @@ unsafe fn invalidate_data_cache() {
             "orr {t}, {t}, {level}",
             "lsl {t2}, {set}, {shift}",
             "orr {t}, {t}, {t2}",
+            "cbz {off}, 7f",
+            "dc cisw, {t}",
+            "b 8f",
+            "7:",
             "dc isw, {t}",
+            "8:",
             "subs {way}, {way}, #1",
             "b.ge 3b",
             "subs {set}, {set}, #1",
@@ -301,7 +345,7 @@ unsafe fn invalidate_data_cache() {
             clidr = out(reg) _, loc = out(reg) _, level = out(reg) _,
             ccsidr = out(reg) _, shift = out(reg) _, ways = out(reg) _,
             wshift = out(reg) _, set = out(reg) _, way = out(reg) _,
-            t = out(reg) _, t2 = out(reg) _,
+            t = out(reg) _, t2 = out(reg) _, off = in(reg) disable.unwrap_or(0),
             options(nostack)
         );
     }

@@ -139,13 +139,42 @@ const SPI0_CLK: usize = BASE + 0x940;
 /// releases its reset.
 const SPI_BGR: usize = BASE + 0x96C;
 
-/// Clocks SPI0 from the 24 MHz oscillator undivided, opens its bus gate and
-/// takes it out of reset, from its reset state each time. The controller
-/// divides the clock further for the bus.
-pub fn enable_spi0() {
-    mmio::write(SPI0_CLK, 0);
-    mmio::write(SPI0_CLK, 1 << 31);
+/// Where SPI0's module clock comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpiSource {
+    /// The 24 MHz oscillator.
+    Osc24M = 0,
+    /// `PLL_PERI0(1X)`, 600 MHz once U-Boot's SPL has set the PLL up
+    /// ([`pll_peri0_ready`]).
+    PllPeri0 = 1,
+}
+
+impl SpiSource {
+    /// The source's frequency, in Hz.
+    #[must_use]
+    pub const fn hz(self) -> u32 {
+        match self {
+            Self::Osc24M => 24_000_000,
+            Self::PllPeri0 => 600_000_000,
+        }
+    }
+}
+
+/// Clocks SPI0 at `source / div_m`, opens its bus gate and takes it out of
+/// reset, from its reset state each time; returns the rate in Hz. The
+/// controller may divide the clock further for the bus.
+///
+/// # Panics
+///
+/// If `div_m` is not 1 to 16.
+#[must_use]
+pub fn enable_spi0(source: SpiSource, div_m: u32) -> u32 {
+    assert!((1..=16).contains(&div_m));
+    let value = ((source as u32) << 24) | (div_m - 1);
+    mmio::write(SPI0_CLK, value);
+    mmio::write(SPI0_CLK, value | (1 << 31));
     mmio::modify(SPI_BGR, 1 | (1 << 16), 0);
     mmio::modify(SPI_BGR, 0, 1);
     mmio::modify(SPI_BGR, 0, 1 << 16);
+    source.hz() / div_m
 }

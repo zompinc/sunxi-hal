@@ -10,7 +10,8 @@
 //!
 //! Register layout from the H616 user manual, section 9.3.
 
-use crate::{ccu, gpio, mmio, timer};
+use crate::ccu::{self, SpiSource};
+use crate::{gpio, mmio, timer};
 
 /// SPI0's pins on port C: clock, MOSI, chip select 0 and MISO (PC1 is
 /// not SPI). From the PC configure register's description; the pin table
@@ -52,6 +53,8 @@ const GCR_EN: u32 = 1 << 0;
 const TCR_XCH: u32 = 1 << 31;
 /// Sample at the edge the SPI mode defines, not half a cycle later.
 const TCR_SDM: u32 = 1 << 13;
+/// Sample a further half cycle late, for rates of 60 MHz and up.
+const TCR_SDC: u32 = 1 << 11;
 /// Keep only the bytes received during the dummy bursts, so `rx` does not
 /// start with what came in while `tx` went out.
 const TCR_DHB: u32 = 1 << 8;
@@ -65,8 +68,8 @@ const TCR_SPOL: u32 = 1 << 2;
 const ISR_TC: u32 = 1 << 12;
 const FIFO_BYTES: u32 = 64;
 
-/// The module clock that [`ccu::enable_spi0`] sets.
-const MODULE_HZ: u32 = 24_000_000;
+/// The fastest the controller runs its bus.
+const MAX_HZ: u32 = 100_000_000;
 /// The longest a transfer may take per byte before it counts as stuck:
 /// generous, as a byte takes under 3 us at the slowest rate here.
 const TIMEOUT_US_PER_BYTE: u64 = 100;
@@ -82,14 +85,17 @@ pub enum Error {
 
 /// SPI0, master, mode 0, chip select 0.
 pub struct Spi0 {
-    _private: (),
+    hz: u32,
 }
 
 impl Spi0 {
-    /// Routes PC0, PC2, PC3 and PC4 to SPI0, resets the controller and sets the bus
-    /// clock to `hz` or the nearest rate below it (24 MHz / 2(N + 1), from
-    /// 12 MHz down to about 47 kHz). Call [`timer::init`] first: transfers
-    /// time out by the counter.
+    /// Routes PC0, PC2, PC3 and PC4 to SPI0, resets the controller and sets
+    /// the bus clock to `hz` or the nearest rate below it that it has:
+    /// 600 MHz / M from 100 MHz down to 60 MHz and 40 MHz down to 37.5 MHz
+    /// (from `PLL_PERI0`, if U-Boot's SPL set it up), 24 MHz, and
+    /// 24 MHz / 2(N + 1) from 12 MHz down to about 47 kHz. The manual gives
+    /// no sample timing between 40 and 60 MHz. Call [`timer::init`] first:
+    /// transfers time out by the counter.
     #[must_use]
     pub fn new(hz: u32) -> Self {
         for pin in PINS {
@@ -98,25 +104,55 @@ impl Spi0 {
         }
         // Chip select idles high: keep it there while the pin changes hands.
         gpio::set_pull(gpio::Port::C, CS_PIN, gpio::Pull::Up);
-        ccu::enable_spi0();
+        let pll = SpiSource::PllPeri0.hz();
+        let (source, div_m, divide) = if hz >= pll / 16 && ccu::pll_peri0_ready() {
+            let mut m = pll.div_ceil(hz).max(pll / MAX_HZ);
+            if (40_000_001..60_000_000).contains(&(pll / m)) {
+                m = 15;
+            }
+            (SpiSource::PllPeri0, m, None)
+        } else if hz >= SpiSource::Osc24M.hz() {
+            (SpiSource::Osc24M, 1, None)
+        } else {
+            let n = (SpiSource::Osc24M.hz() / 2)
+                .div_ceil(hz.max(1))
+                .clamp(1, 256)
+                - 1;
+            (SpiSource::Osc24M, 1, Some(n))
+        };
+        let module = ccu::enable_spi0(source, div_m);
+        // The bus runs at the module clock (divide rate 1 with CDR1 0), or
+        // divided by 2(N + 1) (divide rate 2).
+        let (ccr, rate) = match divide {
+            None => (0, module),
+            Some(n) => ((1 << 12) | n, module / (2 * (n + 1))),
+        };
+        // The manual's sample modes: at the edge up to 24 MHz, half a cycle
+        // late up to 40 MHz, a whole cycle late from 60 MHz.
+        let sample = if rate <= 24_000_000 {
+            TCR_SDM
+        } else if rate <= 40_000_000 {
+            0
+        } else {
+            TCR_SDC
+        };
         mmio::write(GCR, GCR_SRST);
         while mmio::read(GCR) & GCR_SRST != 0 {}
         mmio::write(GCR, GCR_TP_EN | GCR_MASTER | GCR_EN);
         mmio::write(
             TCR,
-            TCR_SDM | TCR_DHB | TCR_SS_LEVEL | TCR_SS_OWNER | TCR_SPOL,
+            sample | TCR_DHB | TCR_SS_LEVEL | TCR_SS_OWNER | TCR_SPOL,
         );
-        let n = (MODULE_HZ / 2).div_ceil(hz.max(1)).clamp(1, 256) - 1;
-        mmio::write(CCR, (1 << 12) | n);
+        mmio::write(CCR, ccr);
         mmio::write(FCR, (1 << 31) | (1 << 15));
         while mmio::read(FCR) & ((1 << 31) | (1 << 15)) != 0 {}
-        Self { _private: () }
+        Self { hz: rate }
     }
 
     /// The bus clock [`new`](Self::new) set, in Hz.
     #[must_use]
     pub fn hz(&self) -> u32 {
-        MODULE_HZ / (2 * ((mmio::read(CCR) & 0xFF) + 1))
+        self.hz
     }
 
     /// Drives chip select low (`true`) or high.
@@ -176,7 +212,16 @@ impl Spi0 {
                 mmio::write8(TXD, b);
                 room -= 1;
             }
-            for _ in 0..(fsr & 0xFF) {
+            let mut ready = fsr & 0xFF;
+            // A word read takes four bytes off the FIFO, first byte lowest:
+            // a quarter of the bus accesses, which bound the rate otherwise.
+            while ready >= 4 && rx.len() - received >= 4 {
+                let word = mmio::read(RXD).to_le_bytes();
+                rx[received..received + 4].copy_from_slice(&word);
+                received += 4;
+                ready -= 4;
+            }
+            for _ in 0..ready {
                 let b = mmio::read8(RXD);
                 if let Some(slot) = rx.get_mut(received) {
                     *slot = b;

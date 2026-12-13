@@ -30,8 +30,10 @@ use crate::spi::Spi0;
 use crate::spi_nor::{self, SpiNor};
 use embedded_storage::nor_flash::ReadNorFlash;
 
-/// The SPI clock boot-select and [`confirm`] read the flash at.
-pub const HZ: u32 = 12_000_000;
+/// The SPI clock boot-select and [`confirm`] use: a rate the manual gives
+/// sample timing for, well inside what the board manages (spi-flash reads
+/// the whole chip without an error at 24 to 100 MHz).
+pub const HZ: u32 = 60_000_000;
 
 /// A failed load or flash access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,9 +126,10 @@ fn dram(at: usize, len: usize) -> &'static mut [u8] {
 /// # Safety
 ///
 /// `header` must come from a successful [`load_slot`] of `slot`, with
-/// nothing written to that DRAM since. The data cache must be off (as it
-/// is unless [`mmu::enable`](crate::mmu::enable) ran), so the program's
-/// bytes are in DRAM.
+/// nothing written to that DRAM since. The MMU and data cache must be off
+/// ([`mmu::disable`](crate::mmu::disable) after [`mmu::enable`](crate::mmu::enable)),
+/// so the program's bytes are in DRAM and it starts as `sunxi-run` would
+/// start it.
 #[allow(unsafe_code)]
 pub unsafe fn start(slot: Slot, header: &Header) -> ! {
     // SAFETY: the caller guarantees the program is in DRAM at its entry
