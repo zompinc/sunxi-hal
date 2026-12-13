@@ -26,6 +26,9 @@ wpa2-ap           = { git = "https://github.com/zompinc/wpa2-ap", rev = "d83e730
 # The SPI NOR flash (spi_nor) behind the traits flash users share, such as
 # a key store or an update writer.
 embedded-storage  = "0.3"
+# The flash layout boot-select and sunxi-run share: slots, their format
+# and the boot log (flash_boot).
+sunxi-flash       = { path = "crates/sunxi-flash" }
 # The `embassy` feature: the executor, a time driver on the generic timer
 # at embassy-time's 1 MHz tick (as rpi-hal has), and the timer queue it
 # keeps.
@@ -75,6 +78,8 @@ workspace = true
 # workspace of its own.
 [workspace]
 members = ["firmware"]
+# Built for the PC too (sunxi-run, its tests), so a workspace of its own.
+exclude = ["crates/sunxi-flash"]
 # So `cargo run --bin hello` and plain `cargo build` cover both packages.
 default-members = [".", "firmware"]
 

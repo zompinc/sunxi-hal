@@ -15,6 +15,9 @@ publish = false
 nusb = "0.2.9"
 # Reads the ELF cargo built, to lay out its segments as a raw image.
 object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
+# The SPI flash layout and slot format the board boots from (--image,
+# --slot), shared with sunxi-hal.
+sunxi-flash = { path = "../../crates/sunxi-flash", features = ["alloc"] }
 # The USB serial adapter wired to the board's console.
 serialport = { version = "4.10.1", default-features = false }
 

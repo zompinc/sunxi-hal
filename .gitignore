@@ -2,6 +2,7 @@
 /target/
 /tools/sunxi-run/target/
 /tools/usb-loopback/target/
+/crates/sunxi-flash/target/
 
 # Downloaded firmware and card images
 /artifacts/

@@ -17,7 +17,7 @@ Bare-metal Rust drivers for the Allwinner H618 (4 x Cortex-A53) on the Orange Pi
 | Bluetooth Classic (UWE5622)           | Runs with bt-classic, alone or on the Wi-Fi runner (`new_with_bluetooth`)         |
 | USB device (MUSB)                     | Device mode on USB0 for `embassy-usb` (`usb` feature), high or full speed         |
 | Random numbers (Crypto Engine TRNG)   | `rng::Trng` fills buffers from the true random number generator                   |
-| SPI NOR flash                         | `spi_nor::SpiNor` reads, programs and erases the 16 MiB flash (`NorFlash` traits) |
+| SPI NOR flash                         | `spi_nor::SpiNor` reads, programs and erases the 16 MiB flash (`NorFlash` traits); boots from it with A/B slots |
 
 "Runs" means on the Orange Pi Zero 2W. What the test programs in `firmware/src/bin` measured there:
 
@@ -28,6 +28,7 @@ Bare-metal Rust drivers for the Allwinner H618 (4 x Cortex-A53) on the Orange Pi
 - usb-loopback: 1-4096-byte transfers echo at 40 Mbit/s each way at high speed, with `tools/usb-loopback` on the PC. Clean-room spec in [docs/musb.md](docs/musb.md).
 - rng-check: a 32-byte seed in 0.93 ms; the output passes bit-balance, byte-coverage and repeat checks with the data cache on and off.
 - spi-flash: reads all 16 MiB in 11.2 s at 12 MHz, and checks erase and program on one blank sector.
+- boot-select: loads and checks wifi-net's 1.1 MiB slot in 1.3 s; slot-write writes it in 14.6 s.
 
 Programs start at EL3 in AArch64 on core 0 with the MMU and caches off, in SRAM A1 (up to about 160 KiB) or in DRAM. For a DRAM program, `sunxi-run` first runs mainline U-Boot's SPL over FEL to set DRAM up, then returns to FEL to load the program. Build the SPL once with `pwsh -File scripts/build-spl.ps1` (needs Podman or Docker); list DRAM programs in `firmware/build.rs`. A program turns the MMU and data cache on with `mmu::enable()`; cache-check shows DRAM reads about 20 times faster. With the `embassy` feature, `embassy::run` starts the executor (MMU, GIC and timer included), with time in microseconds as in rpi-hal.
 
@@ -74,18 +75,28 @@ The program prints the copy's SHA-256 to compare with the file's. Saving 16 MiB 
 
 ### Booting from the SPI flash
 
-With no bootable SD card, the boot ROM boots the SPI flash: U-Boot's SPL (built by `scripts/build-spl.ps1`) sets up DRAM, loads the program from 1 MiB and starts it, as `sunxi-run` does over FEL. `sunxi-run --image` builds the flash image from a program and the same `--data` files it would load (layout in `src/flash_boot.rs`), and the spi-write program writes it, rewriting only sectors that changed:
+With no bootable SD card, the boot ROM boots the SPI flash: U-Boot's SPL (built by `scripts/build-spl.ps1`) sets up DRAM and starts boot-select from 1 MiB. boot-select picks one of two program slots from the boot log, copies its program and files to DRAM where `--data` would have put them, checks their SHA-256 and starts it. The layout, slot format and boot log are in `crates/sunxi-flash`, which `sunxi-run` shares.
+
+`sunxi-run --image` builds the flash image from boot-select, a program and the same `--data` files it would load, in slot A. The spi-write program writes it, rewriting only sectors that changed, and clears the boot log:
 
 ```sh
 cd firmware
 cargo build --release --bins
 A=../artifacts
-sunxi-run ../target/aarch64-unknown-none-softfloat/release/wifi-net --image flash.img \
+T=../target/aarch64-unknown-none-softfloat/release
+sunxi-run $T/wifi-net --image flash.img --selector $T/boot-select \
   --data 0x41000000=$A/uwe5622/wcnmodem.bin --data 0x41200000=$A/uwe5622/wifi_2355b001_1ant.ini
 cargo run --release --bin spi-write -- --data 0x44000000=flash.img --until "SPI WRITE OK" --fail FAILED --timeout 300
 ```
 
-A program that needs its files calls `flash_boot::load_files()` first: booted from flash, it copies them to where `--data` would have put them. Remove the SD card to boot the flash; with the card in, the board goes to FEL as before. Back the flash up first (above): this replaces the factory U-Boot.
+Remove the SD card to boot the flash; with the card in, the board goes to FEL as before. Over FEL, `cargo run --release --bin boot-select` does the same as a flash boot from the point the SPL hands over. Back the flash up first (above): this replaces the factory U-Boot.
+
+An update writes the slot not running (`flash_boot::SlotWriter`) and asks for it to be tried 3 times (`BootLog::try_slot`). The new program calls `flash_boot::confirm()` once it knows it works, as wifi-net does when its access point is up. If it never does, boot-select goes back to the old slot after the third try. A program in flash must feed the watchdog, which boot-select leaves running, so a hang counts as a try. `sunxi-run --slot` builds a slot image, and the slot-write program tests an update without the network:
+
+```sh
+sunxi-run $T/wifi-net --slot wifi-net.slot --data 0x41000000=... --data 0x41200000=...
+cargo run --release --bin slot-write -- --data 0x44000000=wifi-net.slot --until "SLOT WRITE OK" --fail FAILED --timeout 90
+```
 
 ### WinUSB for FEL (Windows, once)
 

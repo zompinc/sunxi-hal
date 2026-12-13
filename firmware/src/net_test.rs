@@ -18,20 +18,11 @@ use sunxi_hal::uwe5622_net::{
 };
 use sunxi_hal::{embassy, flash_boot, sunxi_run, timer, uart::Uart0, watchdog, wifi_ini};
 
-/// Booted from flash, copies the files from it to where `sunxi-run --data`
-/// would put them, and says so on the console.
-///
-/// # Panics
-///
-/// If the files cannot be loaded: nothing works without the firmware.
-pub fn load_flash_files(uart: &mut Uart0) {
-    timer::init();
-    match flash_boot::load_files() {
-        Ok(0) => {}
-        Ok(n) => {
-            writeln!(uart, "booted from flash; {n} files loaded").ok();
-        }
-        Err(e) => panic!("FAILED to load files from flash: {e:?}"),
+/// Says which flash slot the program started from, if it did. boot-select
+/// loaded the files to where `sunxi-run --data` would put them.
+pub fn report_slot(uart: &mut Uart0) {
+    if let Some(slot) = flash_boot::running_slot() {
+        writeln!(uart, "started from flash slot {slot}").ok();
     }
 }
 
@@ -148,6 +139,21 @@ pub async fn serve(spawner: Spawner, device: NetDriver<'static>, runner: Runner<
         (timer::now_us() - started) / 1000
     )
     .ok();
+    // The access point works: an update that got this far stays.
+    match flash_boot::confirm() {
+        Ok(true) => {
+            writeln!(
+                uart,
+                "confirmed slot {}",
+                flash_boot::running_slot().expect("from a slot")
+            )
+            .ok();
+        }
+        Ok(false) => {}
+        Err(e) => {
+            writeln!(uart, "confirming the slot FAILED: {e:?}").ok();
+        }
+    }
 }
 
 /// Feeds the watchdog and answers sunxi-run's reset request, and every 10

@@ -999,6 +999,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sunxi-flash"
+version = "0.1.0"
+dependencies = [
+ "embedded-storage",
+ "sha2",
+]
+
+[[package]]
 name = "sunxi-hal"
 version = "0.1.0"
 dependencies = [
@@ -1016,6 +1024,7 @@ dependencies = [
  "embedded-storage",
  "log",
  "sha2",
+ "sunxi-flash",
  "wpa2-ap",
 ]
 

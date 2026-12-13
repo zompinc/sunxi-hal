@@ -7,7 +7,7 @@ The aim is to load a new program without touching the board: no replugging, no p
 | FEL load, reset request over the console  | USB-C and the serial cable | Yes           | Works                               |
 | FEL on core 0, program on core 1          | USB-C only                 | Yes, over FEL | Works                               |
 | USB device console, reset and chainloader | USB-C only                 | Optional      | Planned, with the MUSB driver       |
-| Over the air, two slots on the SD card    | None                       | Yes           | Planned, needs SD and Wi-Fi drivers |
+| Over the air, two slots in the SPI flash  | None                       | Yes           | Slots and fallback work; Wi-Fi transfer planned |
 
 ## FEL load with a reset request (works today)
 
@@ -54,13 +54,13 @@ The dongle needs the USB device controller (MUSB) anyway, to act as a phone towa
 
 It would take over from the memory console once it exists, with no reset for a reload, and the work counts towards the product.
 
-## Over the air (planned, for the product)
+## Over the air (slots work, transfer planned)
 
-A shipped dongle has no PC attached, so it boots from its SD card and updates itself:
+A shipped dongle has no PC attached, so it boots from its SPI flash and updates itself. The layout and formats are in `crates/sunxi-flash`, and the README shows how to build and write images.
 
-1. **Layout.** The card holds the DRAM setup stage, two slots (A and B) each with a full program image, and a record of which slot is active.
-1. **Download.** A new image arrives over Wi-Fi, most likely through the phone app, goes to the inactive slot, and is checked (checksum and signature) before anything else changes.
-1. **Try once.** The dongle marks the new slot for a single try and reboots. The new image confirms itself once it is running properly, and becomes the active slot.
-1. **Fall back.** If it hangs, the watchdog resets the board, the boot stage sees an unconfirmed try, and boots the old slot. A bad update can't leave the dongle unable to boot.
+1. **Layout.** The flash holds U-Boot's SPL, boot-select, two slots (A and B) each with a program and its files, and a boot log recording which slot is confirmed and which, if any, is on trial.
+1. **Download.** A new slot image arrives (over Wi-Fi, most likely through the phone app: not written yet), goes to the slot not running (`flash_boot::SlotWriter`), and its SHA-256 is checked before anything else changes. A signature check is still to come.
+1. **Try.** The program asks for the new slot to be tried 3 times (`BootLog::try_slot`) and resets. boot-select records each try. The new program confirms itself once it runs properly (`flash_boot::confirm()`), and the slot becomes the confirmed one.
+1. **Fall back.** If it hangs, the watchdog boot-select leaves running resets the board. After the third unconfirmed try, boot-select boots the old slot again. A slot that fails its SHA-256 check is skipped. A bad update can't leave the dongle unable to boot.
 
-rpi-hal already has power-safe storage, in-place slots and a one-time try boot on the Pi. Here it needs, in order: the SD card driver, booting a program from the card in a checked image format, and Wi-Fi.
+The slot-write program tests the steps after the download: it writes a slot image that `sunxi-run --data` put in DRAM.
