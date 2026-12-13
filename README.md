@@ -4,20 +4,20 @@ Bare-metal Rust drivers for the Allwinner H618 (4 x Cortex-A53) on the Orange Pi
 
 ## Status
 
-| Piece                                 | State                                                                             |
-| ------------------------------------- | --------------------------------------------------------------------------------- |
-| Boot (`_start`, linker script)        | Runs                                                                              |
-| Pin mux, UART0 console, generic timer | Runs                                                                              |
-| Watchdog reset                        | Runs                                                                              |
-| FEL loader (`sunxi-run`)              | Runs                                                                              |
-| DRAM (set up by U-Boot's SPL)         | Runs                                                                              |
-| MMU, interrupts (GIC), embassy        | MMU and caches, GIC interrupts at EL3, embassy executor and time driver run       |
-| SD/MMC host (SD card and SDIO)        | SDIO with CMD52 and CMD53 runs; no SD card yet                                    |
-| Wi-Fi (UWE5622)                       | WPA2-PSK access point on 2.4 or 5 GHz as an embassy-net device (`net` feature)    |
-| Bluetooth Classic (UWE5622)           | Runs with bt-classic, alone or on the Wi-Fi runner (`new_with_bluetooth`)         |
-| USB device (MUSB)                     | Device mode on USB0 for `embassy-usb` (`usb` feature), high or full speed         |
-| Random numbers (Crypto Engine TRNG)   | `rng::Trng` fills buffers from the true random number generator                   |
-| SPI NOR flash                         | `spi_nor::SpiNor` reads, programs and erases the 16 MiB flash (`NorFlash` traits); boots from it with A/B slots |
+| Piece                                 | State                                                                          |
+| ------------------------------------- | ------------------------------------------------------------------------------ |
+| Boot (`_start`, linker script)        | Runs                                                                           |
+| Pin mux, UART0 console, generic timer | Runs                                                                           |
+| Watchdog reset                        | Runs                                                                           |
+| FEL loader (`sunxi-run`)              | Runs                                                                           |
+| DRAM (set up by U-Boot's SPL)         | Runs                                                                           |
+| MMU, interrupts (GIC), embassy        | MMU and caches, GIC interrupts at EL3, embassy executor and time driver run    |
+| SD/MMC host (SD card and SDIO)        | SDIO with CMD52 and CMD53 runs; no SD card yet                                 |
+| Wi-Fi (UWE5622)                       | WPA2-PSK access point on 2.4 or 5 GHz as an embassy-net device (`net` feature) |
+| Bluetooth Classic (UWE5622)           | Runs with bt-classic, alone or on the Wi-Fi runner (`new_with_bluetooth`)      |
+| USB device (MUSB)                     | Device mode on USB0 for `embassy-usb` (`usb` feature), high or full speed      |
+| Random numbers (Crypto Engine TRNG)   | `rng::Trng` fills buffers from the true random number generator                |
+| SPI NOR flash                         | `spi_nor::SpiNor` (`NorFlash` traits); boot from A/B slots (`flash_boot`)      |
 
 "Runs" means on the Orange Pi Zero 2W. What the test programs in `firmware/src/bin` measured there:
 
@@ -27,8 +27,8 @@ Bare-metal Rust drivers for the Allwinner H618 (4 x Cortex-A53) on the Orange Pi
 - wifi-bt: wifi-net with Bluetooth on the same runner; the bt-classic host comes up 1.1 s after start.
 - usb-loopback: 1-4096-byte transfers echo at 40 Mbit/s each way at high speed, with `tools/usb-loopback` on the PC. Clean-room spec in [docs/musb.md](docs/musb.md).
 - rng-check: a 32-byte seed in 0.93 ms; the output passes bit-balance, byte-coverage and repeat checks with the data cache on and off.
-- spi-flash: reads all 16 MiB in 11.2 s at 12 MHz, and checks erase and program on one blank sector.
-- boot-select: loads and checks wifi-net's 1.1 MiB slot in 1.3 s; slot-write writes it in 14.6 s.
+- spi-flash: reads all 16 MiB in 11.2 s at 12 MHz, 2.2 s at 60 MHz and 1.8 s at 100 MHz, every read matching, and checks erase and program on one blank sector.
+- boot-select: loads and checks wifi-net's 1.1 MiB slot in 171 ms (60 MHz, data cache on); slot-write writes it in 15-17 s, mostly erasing.
 
 Programs start at EL3 in AArch64 on core 0 with the MMU and caches off, in SRAM A1 (up to about 160 KiB) or in DRAM. For a DRAM program, `sunxi-run` first runs mainline U-Boot's SPL over FEL to set DRAM up, then returns to FEL to load the program. Build the SPL once with `pwsh -File scripts/build-spl.ps1` (needs Podman or Docker); list DRAM programs in `firmware/build.rs`. A program turns the MMU and data cache on with `mmu::enable()`; cache-check shows DRAM reads about 20 times faster. With the `embassy` feature, `embassy::run` starts the executor (MMU, GIC and timer included), with time in microseconds as in rpi-hal.
 

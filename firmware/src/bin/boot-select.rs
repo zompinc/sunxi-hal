@@ -20,13 +20,15 @@
 
 use core::fmt::Write;
 use sunxi_hal::flash_boot::{self, BootLog};
-use sunxi_hal::{timer, uart::Uart0, watchdog};
+use sunxi_hal::{mmu, timer, uart::Uart0, watchdog};
 
 sunxi_hal::entry!(main);
 
 fn main() -> ! {
     watchdog::start(16_000);
     timer::init();
+    // The digest runs several times faster on cached data.
+    mmu::enable();
     let mut uart = Uart0::new(115_200);
     writeln!(uart, "\nsunxi-hal {} boot-select", env!("FIRMWARE_VERSION")).ok();
     let t0 = timer::now_us();
@@ -62,7 +64,10 @@ fn main() -> ! {
                 )
                 .ok();
                 uart.flush();
-                // SAFETY: just loaded and checked, with the data cache off.
+                // The program starts as sunxi-run would start it, with
+                // everything it needs in DRAM.
+                mmu::disable();
+                // SAFETY: just loaded and checked, and the cache is off.
                 #[allow(unsafe_code)]
                 unsafe {
                     flash_boot::start(slot, &header)

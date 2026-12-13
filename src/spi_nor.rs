@@ -13,7 +13,9 @@ use embedded_storage::nor_flash::{
 };
 
 const READ_ID: u8 = 0x9F;
-const READ: u8 = 0x03;
+/// Fast Read: a dummy byte after the address, then data at any rate the
+/// chip takes (plain Read, 0x03, is limited to about 50 MHz).
+const FAST_READ: u8 = 0x0B;
 const WRITE_ENABLE: u8 = 0x06;
 const PAGE_PROGRAM: u8 = 0x02;
 const SECTOR_ERASE: u8 = 0x20;
@@ -203,7 +205,8 @@ impl ReadNorFlash for SpiNor {
         nor_flash::check_read(self, offset, bytes.len())?;
         let mut at = offset as usize;
         for chunk in bytes.chunks_mut(READ_CHUNK) {
-            self.command(&header(READ, at), chunk)?;
+            let [c, a, b, d] = header(FAST_READ, at);
+            self.command(&[c, a, b, d, 0], chunk)?;
             at += chunk.len();
         }
         Ok(())

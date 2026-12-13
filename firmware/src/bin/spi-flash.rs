@@ -1,6 +1,7 @@
 //! Reads the SPI NOR flash: prints its JEDEC ID and the start of what it
-//! holds, then copies all of it to DRAM at `DUMP` twice, checks the two
-//! copies match and prints the SHA-256. Then checks erase and program on
+//! holds, then copies all of it to DRAM at `DUMP` at 12 MHz and prints the
+//! SHA-256. Reads it again at each of the faster `RATES` and checks each
+//! read matches the first. Then checks erase and program on
 //! one sector, `SCRATCH`, only if it is blank (all `FF`), and leaves it
 //! blank again; the rest of the flash is only read.
 //!
@@ -30,8 +31,10 @@ sunxi_hal::entry!(main);
 /// Where the copy goes: above the program and its stack (firmware/build.rs
 /// gives them 16 MiB), with room for a second copy after it.
 const DUMP: usize = 0x4200_0000;
-/// The bus clock: the fastest this driver sets.
+/// The bus clock of the first read, which the others are checked against.
 const HZ: u32 = 12_000_000;
+/// The faster bus clocks to check.
+const RATES: [u32; 4] = [24_000_000, 40_000_000, 60_000_000, 100_000_000];
 /// The sector the write check uses: blank in the Orange Pi's factory image
 /// (between its boot0 and U-Boot).
 const SCRATCH: u32 = 0xB_0000;
@@ -72,20 +75,36 @@ fn main() -> ! {
     writeln!(log, "\neGON.BT0 header at 0: {egon}").ok();
 
     let t0 = timer::now_us();
-    let first = copy(&mut flash, &mut log, DUMP, capacity);
-    let t1 = timer::now_us();
-    let second = copy(&mut flash, &mut log, DUMP + capacity, capacity);
-    let same = dram(DUMP, capacity) == dram(DUMP + capacity, capacity);
+    if !copy(&mut flash, &mut log, DUMP, capacity) {
+        halt(&mut log, format_args!("SPI DUMP FAILED"));
+    }
     writeln!(
         log,
-        "read {} KiB in {} ms; second read {}",
+        "read {} KiB in {} ms",
         capacity >> 10,
-        (t1 - t0) / 1000,
-        if same { "matches" } else { "DIFFERS" }
+        (timer::now_us() - t0) / 1000
     )
     .ok();
-    if !(first && second && same) {
-        halt(&mut log, format_args!("SPI DUMP FAILED"));
+    for hz in RATES {
+        let spi = Spi0::new(hz);
+        let rate = spi.hz();
+        flash = match SpiNor::new(spi) {
+            Ok(flash) => flash,
+            Err(e) => halt(&mut log, format_args!("SPI DUMP FAILED at {hz} Hz: {e:?}")),
+        };
+        let t0 = timer::now_us();
+        let read = copy(&mut flash, &mut log, DUMP + capacity, capacity);
+        let ms = (timer::now_us() - t0) / 1000;
+        let same = read && dram(DUMP, capacity) == dram(DUMP + capacity, capacity);
+        writeln!(
+            log,
+            "at {rate} Hz: read in {ms} ms, {}",
+            if same { "matches" } else { "DIFFERS" }
+        )
+        .ok();
+        if !same {
+            halt(&mut log, format_args!("SPI DUMP FAILED"));
+        }
     }
     // FEL reads DRAM directly, past this core's data cache.
     mmu::clean(DUMP, capacity);
