@@ -19,6 +19,8 @@ We borrow only the SPL. `sunxi-run` sends it over USB, the SPL sets up DRAM in a
 flowchart TD
     power[Power on] --> rom[Boot ROM in the chip]
     rom -->|bootable SD card| sd[Code from the SD card]
+    rom -->|no card, SPI flash| flash[U-Boot's SPL from the flash sets up DRAM]
+    flash --> select[boot-select picks slot A or B, checks it and starts it]
     rom -->|nothing to boot, or fel-sdboot.sunxi on the card| fel[FEL: waits for commands over USB]
     fel -->|program linked for SRAM| sram[sunxi-run writes it to SRAM A1 and starts it]
     fel -->|program linked for DRAM| spl[sunxi-run runs U-Boot's SPL]
@@ -33,11 +35,12 @@ flowchart TD
    1. It writes the SPL to `0x20000`. FEL is itself using 4 KiB of that space, so that part waits in a spare buffer, and a small 32-bit routine (the thunk) swaps it in just before calling the SPL and back afterwards.
    1. The SPL switches to 64-bit mode, sets up the clocks and DRAM, prints `U-Boot SPL ...` and `DRAM: 1024 MiB` on the console, and returns to FEL.
 1. **`sunxi-run` loads the program** to SRAM A1 (`0x28000`) or DRAM (`0x40000000`), reads it back to check it, and switches the core to 64-bit mode with a warm reset (RMR) at the program's entry point. The program runs at EL3 with the MMU and caches off.
+1. **Without an SD card, the board boots its SPI flash.** The boot ROM runs the SPL from flash offset 0, which sets up DRAM and loads boot-select from 1 MiB to `0x7f000000`. boot-select reads the boot log, copies the chosen slot's program and files to DRAM, checks their SHA-256 and starts the program at EL3 with the slot in `x0` (`sunxi_hal::flash_boot`).
 1. **To load the next program,** `sunxi-run` asks the running program over the console to reset the board (if its main loop calls `Uart0::poll_reset_request`). The watchdog resets the board if the program hangs. Either way the boot ROM comes back up in FEL.
 
 ## Licensing
 
-U-Boot is GPL-2.0. We run its SPL as a tool, the way a flashing utility is run. `scripts/build-spl.ps1` builds it in a container into the gitignored `artifacts` folder, so none of it ships in this repo or in what we build. A DRAM setup of our own would remove that dependency, but that is a large project, not needed yet.
+U-Boot is GPL-2.0. Over FEL we run its SPL as a tool, the way a flashing utility is run. `scripts/build-spl.ps1` builds it in a container into the gitignored `artifacts` folder, so none of it is in this repo. A flash image does contain the SPL, though, so a dongle shipped with one distributes U-Boot's binary under its license (with its source on offer). A DRAM setup of our own would remove that dependency, but that is a large project, not needed yet.
 
 ## The sibling boards
 

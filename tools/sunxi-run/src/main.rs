@@ -5,7 +5,8 @@
 //! ```text
 //! sunxi-run <elf> [--port PORT] [--core N] [--data ADDR=FILE]... [--until TEXT[|TEXT...]]
 //!           [--fail TEXT[|TEXT...]] [--timeout SECONDS] [--read ADDR+LEN=FILE]...
-//! sunxi-run <elf> --image FILE [--data ADDR=FILE]...
+//! sunxi-run <elf> --image FILE --selector ELF [--data ADDR=FILE]...
+//! sunxi-run <elf> --slot FILE [--data ADDR=FILE]...
 //! sunxi-run --version
 //! ```
 //!
@@ -39,12 +40,14 @@
 //! memory, such as a copy of the SPI flash. It needs FEL running, so the
 //! program must run on core 1 to 3.
 //!
-//! `--image FILE` touches no board: it writes an SPI flash image to boot
-//! the program from, laid out as `sunxi_hal::flash_boot` describes. U-Boot's
-//! SPL (`SUNXI_SPL`, built with SPI boot by scripts/build-spl.ps1) at 0, the
-//! program as a U-Boot legacy image at 1 MiB, and the `--data` files with
-//! their table at 9 MiB, for the program to copy where `--data` would have
-//! put them. Write it with the spi-write program.
+//! `--slot FILE` and `--image FILE` touch no board. `--slot` writes a
+//! program slot (`sunxi_flash::slot`): the program and the `--data` files,
+//! which boot-select copies where `--data` would have put them. It is what
+//! an update writes (the slot-write program, say). `--image` writes a whole
+//! SPI flash image, laid out as `sunxi_flash` describes: U-Boot's SPL
+//! (`SUNXI_SPL`, built with SPI boot by scripts/build-spl.ps1) at 0, the
+//! boot-select program given by `--selector` as a U-Boot legacy image at
+//! 1 MiB, and the slot in slot A. Write it with the spi-write program.
 
 mod fel;
 
@@ -78,6 +81,8 @@ struct Args {
     read: Vec<(u32, u32, String)>,
     fail: Vec<String>,
     image: Option<String>,
+    selector: Option<String>,
+    slot: Option<String>,
     port: Option<String>,
     until: Vec<String>,
     timeout: Duration,
@@ -95,6 +100,8 @@ fn parse_args() -> Result<Args> {
     let mut read = Vec::new();
     let mut fail = Vec::new();
     let mut image = None;
+    let mut selector = None;
+    let mut slot = None;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -123,6 +130,8 @@ fn parse_args() -> Result<Args> {
                 ));
             }
             "--image" => image = Some(value("--image")?),
+            "--selector" => selector = Some(value("--selector")?),
+            "--slot" => slot = Some(value("--slot")?),
             "--fail" => fail = value("--fail")?.split('|').map(String::from).collect(),
             "--core" => {
                 let s = value("--core")?;
@@ -144,6 +153,9 @@ fn parse_args() -> Result<Args> {
             _ => return Err(format!("unexpected argument {arg}")),
         }
     }
+    if image.is_some() != selector.is_some() {
+        return Err("--image and --selector go together".into());
+    }
     if !read.is_empty() && until.is_empty() {
         return Err("--read needs --until, to know when the memory is ready".into());
     }
@@ -152,6 +164,8 @@ fn parse_args() -> Result<Args> {
         read,
         fail,
         image,
+        selector,
+        slot,
         elf: elf.ok_or("usage: sunxi-run <elf> [--port PORT] [--until TEXT] [--timeout S]")?,
         port,
         until,
@@ -307,66 +321,64 @@ fn shell(command: &str) -> Command {
 /// A file for `--data`: its length, then its bytes.
 fn data_image(path: &str) -> Result<Vec<u8>> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let len = u32::try_from(bytes.len()).map_err(|_| format!("{path}: too large"))?;
-    let mut image = len.to_le_bytes().to_vec();
-    image.extend(bytes);
-    Ok(image)
+    sunxi_flash::slot::data_file(&bytes).map_err(|_| format!("{path}: too large"))
 }
 
-/// The SPI flash layout, as `sunxi_hal::flash_boot` has it.
-const FLASH_SLOT_A: usize = 0x10_0000;
-const FLASH_SLOT_SIZE: usize = 0x40_0000;
-const FLASH_FILES: usize = 0x90_0000;
-const FLASH_FILES_SIZE: usize = 0x20_0000;
-const FLASH_MAX_FILES: usize = 16;
+/// The program and the `--data` files as a slot (see `--slot`).
+fn slot_image(program: &Program, data: &[(u32, String)]) -> Result<Vec<u8>> {
+    if !DRAM_RANGE.contains(&u64::from(program.base)) {
+        return Err("a slot needs a program that runs from DRAM".into());
+    }
+    if program.entry != program.base {
+        return Err("a slot needs a program that starts at its first byte".into());
+    }
+    let files = data
+        .iter()
+        .map(|(addr, path)| {
+            Ok((
+                *addr,
+                std::fs::read(path).map_err(|e| format!("{path}: {e}"))?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let files: Vec<_> = files.iter().map(|(a, b)| (*a, b.as_slice())).collect();
+    sunxi_flash::slot::build(program.base, &program.image, &files)
+        .map_err(|e| format!("the slot: {e:?} (at most 6 MiB, in DRAM below 0x7f000000)"))
+}
 
 /// Writes the SPI flash image that boots `program` (see `--image`).
-fn flash_image(program: &Program, data: &[(u32, String)], path: &str) -> Result<()> {
+fn flash_image(
+    program: &Program,
+    data: &[(u32, String)],
+    selector: &str,
+    path: &str,
+) -> Result<()> {
     let spl_path = env::var("SUNXI_SPL").map_err(|_| "--image needs SUNXI_SPL, U-Boot's SPL")?;
     let spl = std::fs::read(&spl_path).map_err(|e| format!("{spl_path}: {e}"))?;
-    if spl.get(4..12) != Some(b"eGON.BT0") || spl.len() > FLASH_SLOT_A {
+    let selector_offset = sunxi_flash::SELECTOR as usize;
+    let slot_offset = sunxi_flash::Slot::A.offset() as usize;
+    if spl.get(4..12) != Some(b"eGON.BT0") || spl.len() > selector_offset {
         return Err(format!(
             "{spl_path}: not a U-Boot SPL with an eGON.BT0 header"
         ));
     }
-    if !DRAM_RANGE.contains(&u64::from(program.base)) {
-        return Err("--image needs a program that runs from DRAM".into());
+    let select = load_elf(selector)?;
+    if !DRAM_RANGE.contains(&u64::from(select.base)) {
+        return Err(format!("{selector}: not boot-select, which runs from DRAM"));
     }
-    if 64 + program.image.len() > FLASH_SLOT_SIZE {
-        return Err("the program does not fit its 4 MiB slot".into());
-    }
-    if data.len() > FLASH_MAX_FILES {
-        return Err(format!("at most {FLASH_MAX_FILES} --data files"));
-    }
+    let slot = slot_image(program, data)?;
 
     let mut out = spl;
-    out.resize(FLASH_SLOT_A, 0xFF);
-    out.extend(legacy_image(program));
-    out.resize(FLASH_FILES, 0xFF);
-
-    // The table, then each file's bytes, 4-byte aligned.
-    let mut table = b"SXFL".to_vec();
-    table.extend(u32::try_from(data.len()).expect("16 files").to_le_bytes());
-    let mut bytes = Vec::new();
-    let mut offset = 8 + 12 * FLASH_MAX_FILES;
-    for (addr, file) in data {
-        let content = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-        for word in [*addr as usize, content.len(), offset] {
-            table.extend(u32::try_from(word).expect("under 4 GiB").to_le_bytes());
-        }
-        offset += content.len().next_multiple_of(4);
-        bytes.extend(&content);
-        bytes.resize(bytes.len().next_multiple_of(4), 0xFF);
+    out.resize(selector_offset, 0xFF);
+    out.extend(legacy_image(&select));
+    if out.len() > slot_offset {
+        return Err(format!("{selector}: does not fit before slot A"));
     }
-    if offset > FLASH_FILES_SIZE {
-        return Err("the --data files do not fit the 2 MiB file area".into());
-    }
-    table.resize(8 + 12 * FLASH_MAX_FILES, 0xFF);
-    out.extend(table);
-    out.extend(bytes);
+    out.resize(slot_offset, 0xFF);
+    out.extend(slot);
     std::fs::write(path, &out).map_err(|e| format!("{path}: {e}"))?;
     eprintln!(
-        "sunxi-run: wrote {path}: {} bytes (SPL, the program at {FLASH_SLOT_A:#x}, {} files at {FLASH_FILES:#x})",
+        "sunxi-run: wrote {path}: {} bytes (SPL, boot-select at {selector_offset:#x}, slot A at {slot_offset:#x} with {} files)",
         out.len(),
         data.len()
     );
@@ -383,7 +395,7 @@ fn legacy_image(program: &Program) -> Vec<u8> {
     const OS_U_BOOT: u8 = 17;
     const ARCH_ARM64: u8 = 22;
     const TYPE_FIRMWARE: u8 = 5;
-    let size = u32::try_from(program.image.len()).expect("checked against the slot");
+    let size = u32::try_from(program.image.len()).expect("ELF segments under 4 GiB");
     let header = |header_crc: u32| {
         let mut h = Vec::with_capacity(64);
         for word in [
@@ -578,8 +590,18 @@ fn console(
 fn run() -> Result<bool> {
     let args = parse_args()?;
     let program = load_elf(&args.elf)?;
-    if let Some(path) = &args.image {
-        flash_image(&program, &args.data, path)?;
+    if let (Some(path), Some(selector)) = (&args.image, &args.selector) {
+        flash_image(&program, &args.data, selector, path)?;
+        return Ok(true);
+    }
+    if let Some(path) = &args.slot {
+        let slot = slot_image(&program, &args.data)?;
+        std::fs::write(path, &slot).map_err(|e| format!("{path}: {e}"))?;
+        eprintln!(
+            "sunxi-run: wrote {path}: {} bytes, {} files",
+            slot.len(),
+            args.data.len()
+        );
         return Ok(true);
     }
     let data = args

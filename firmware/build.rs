@@ -18,6 +18,7 @@ const DRAM_PROGRAMS: &[&str] = &[
     "wifi-bt",
     "spi-flash",
     "spi-write",
+    "slot-write",
 ];
 
 fn main() {
@@ -29,15 +30,18 @@ fn main() {
     });
     println!("cargo:rustc-env=FIRMWARE_VERSION={version}");
 
-    // Each program links into SRAM A1 (link.x) or, if listed, into DRAM
-    // (link-dram.x); the sunxi-hal crate puts both on the search path.
+    // Each program links into SRAM A1 (link.x), or if listed into DRAM
+    // (link-dram.x); boot-select links at the top of DRAM (link-boot.x).
+    // The sunxi-hal crate puts all three on the search path.
     println!("cargo:rerun-if-changed=src/bin");
     for entry in std::fs::read_dir("src/bin").expect("reading src/bin") {
         let path = entry.expect("reading src/bin").path();
         let Some(bin) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        let script = if DRAM_PROGRAMS.contains(&bin) {
+        let script = if bin == "boot-select" {
+            "link-boot.x"
+        } else if DRAM_PROGRAMS.contains(&bin) {
             "link-dram.x"
         } else {
             "link.x"

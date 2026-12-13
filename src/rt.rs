@@ -5,8 +5,8 @@
 //! `_start` runs on core 0 at EL3 with the MMU and caches off. With
 //! `--core N`, `sunxi-run` powers that core up at `_start` instead, while FEL
 //! goes on running on core 0. Either way one core arrives: it sets the stack,
-//! zeroes `.bss`, turns the instruction cache on and calls the function named
-//! in `entry!`.
+//! zeroes `.bss`, turns the instruction cache on, keeps what was in `x0` for
+//! [`boot_arg`] and calls the function named in `entry!`.
 //!
 //! The instruction cache works with the MMU off: instruction fetches are then
 //! cacheable, while data accesses stay uncached (Device memory). Nothing here
@@ -14,6 +14,8 @@
 
 // `global_asm!` takes no attributes of its own, so the module opts in.
 #![allow(unsafe_code)]
+
+use core::sync::atomic::{AtomicU64, Ordering};
 
 // SAFETY: the warm reset starts here with the MMU off and nothing else
 // running; the code only touches the stack and `.bss` the linker script
@@ -23,6 +25,7 @@ core::arch::global_asm!(
 .section .text._start, "ax"
 .global _start
 _start:
+    mov     x19, x0
     adrp    x0, __stack_top
     add     x0, x0, :lo12:__stack_top
     mov     sp, x0
@@ -67,6 +70,9 @@ _start:
     orr     x2, x2, #(1 << 12)
     msr     sctlr_el1, x2
 5:  isb
+    adrp    x0, __sunxi_hal_boot_arg
+    add     x0, x0, :lo12:__sunxi_hal_boot_arg
+    str     x19, [x0]
     bl      __sunxi_hal_main
 
 // Sixteen entries of 0x80 bytes: current EL with SP0, current EL with
@@ -160,6 +166,20 @@ __sunxi_hal_irq_entry:
     eret
 "#
 );
+
+/// `x0` as the program started, which `_start` keeps here once `.bss` is
+/// zeroed.
+#[unsafe(export_name = "__sunxi_hal_boot_arg")]
+static BOOT_ARG: AtomicU64 = AtomicU64::new(0);
+
+/// What was in `x0` when the program started: what boot-select passes a
+/// program it starts from a flash slot
+/// ([`flash_boot::running_slot`](crate::flash_boot::running_slot) reads it).
+/// Started any other way, it is whatever the core held.
+#[must_use]
+pub fn boot_arg() -> u64 {
+    BOOT_ARG.load(Ordering::Relaxed)
+}
 
 /// Where an unexpected exception lands: names it and panics, so the
 /// program's panic handler reports it instead of the core hanging silently.

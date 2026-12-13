@@ -1,7 +1,8 @@
 //! Writes an image to the SPI NOR flash from offset 0: the file `sunxi-run
 //! --data` put at `IMAGE` (its length as a 32-bit word, then its bytes).
 //! Sectors that already hold the right bytes are left alone; each written
-//! sector is read back. The rest of the flash past the image is not
+//! sector is read back. Then the boot log is cleared, so slot A boots
+//! (`sunxi_hal::flash_boot`); the rest of the flash past the image is not
 //! touched.
 //!
 //! ```text
@@ -16,9 +17,9 @@
 use core::fmt::Write;
 use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
 use sunxi_hal::{
+    flash_boot::{self, BootLog},
     memlog::MemLog,
-    spi::Spi0,
-    spi_nor::{SECTOR, SpiNor},
+    spi_nor::SECTOR,
     timer, watchdog,
 };
 
@@ -26,14 +27,13 @@ sunxi_hal::entry!(main);
 
 /// Where `sunxi-run --data` puts the image.
 const IMAGE: usize = 0x4400_0000;
-const HZ: u32 = 12_000_000;
 
 fn main() -> ! {
     watchdog::start(8000);
     timer::init();
     let mut log = MemLog::new();
     writeln!(log, "\nsunxi-hal {} spi-write", env!("FIRMWARE_VERSION")).ok();
-    let mut flash = match SpiNor::new(Spi0::new(HZ)) {
+    let mut flash = match flash_boot::flash() {
         Ok(flash) => flash,
         Err(e) => halt(&mut log, format_args!("SPI WRITE FAILED: {e:?}")),
     };
@@ -84,6 +84,12 @@ fn main() -> ! {
             );
         }
         written += 1;
+    }
+    if let Err(e) = BootLog::open(&mut flash).and_then(|mut boot| boot.reset()) {
+        halt(
+            &mut log,
+            format_args!("SPI WRITE FAILED: clearing the boot log: {e:?}"),
+        );
     }
     halt(
         &mut log,
