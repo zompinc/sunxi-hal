@@ -75,7 +75,7 @@ The program prints the copy's SHA-256 to compare with the file's. Saving 16 MiB 
 
 ### Booting from the SPI flash
 
-With no bootable SD card, the boot ROM boots the SPI flash: U-Boot's SPL (built by `scripts/build-spl.ps1`) sets up DRAM and starts boot-select from 1 MiB. boot-select picks one of two program slots from the boot log, copies its program and files to DRAM where `--data` would have put them, checks their SHA-256 and starts it. The layout is in `crates/sunxi-flash`, which `sunxi-run` shares; the slot format and the boot log come from [fw-slots](https://github.com/zompinc/fw-slots), shared with other boards.
+With no bootable SD card, the boot ROM boots the SPI flash: U-Boot's SPL (built by `scripts/build-spl.ps1`) sets up DRAM and starts boot-select from 1 MiB. boot-select picks one of two program slots from the boot log, copies its program and files to DRAM where `--data` would have put them, checks their SHA-256 and starts it. The layout is in `crates/sunxi-flash`, which `sunxi-run` shares; the slot format and the boot log come from [ab-boot](https://github.com/zompinc/ab-boot), shared with other boards.
 
 `sunxi-run --image` builds the flash image from boot-select, a program and the same `--data` files it would load, in slot A. The spi-write program writes it, rewriting only sectors that changed, and clears the boot log:
 

@@ -8,7 +8,7 @@
 //! their SHA-256 and starts the program with [`start`], passing the slot in
 //! `x0`. The layout is in the [`sunxi_flash`] crate, which `sunxi-run
 //! --image` and `--slot` build images with; the slot format and the boot
-//! log are fw-slots', which it re-exports.
+//! log are ab-boot', which it re-exports.
 //!
 //! A slot's files land where `sunxi-run --data` would put them, in the same
 //! form, so a program reads them with

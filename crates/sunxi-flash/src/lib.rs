@@ -2,7 +2,7 @@
 //! sunxi-hal, shared by the board (`sunxi_hal::flash_boot`, the
 //! boot-select program) and the PC tool that builds images (sunxi-run).
 //! The slot format, the boot log and the code for both are in
-//! [fw-slots](fw_slots), which this crate re-exports.
+//! [ab-boot](ab_boot), which this crate re-exports.
 //!
 //! | Offset     | Size    | Holds                                                    |
 //! | ---------- | ------- | -------------------------------------------------------- |
@@ -18,7 +18,7 @@
 
 use core::ops::Range;
 
-pub use fw_slots::{Layout, LogArea, Slot, from_handoff, handoff, log, slot};
+pub use ab_boot::{Layout, LogArea, Slot, from_handoff, handoff, log, slot};
 
 /// The flash's erase unit.
 pub const SECTOR: u32 = 4096;
@@ -38,7 +38,7 @@ pub const LINK_KEYS: [u32; 2] = [0xFF_E000, 0xFF_F000];
 /// 1 GiB.
 pub const LOAD_RANGE: Range<u32> = 0x4000_0000..0x7F00_0000;
 
-/// Where the slots and the boot log are, for fw-slots: slot A right after
+/// Where the slots and the boot log are, for ab-boot: slot A right after
 /// boot-select, slot B after it.
 pub const LAYOUT: Layout = Layout {
     slots: [0x20_0000, 0x80_0000],
