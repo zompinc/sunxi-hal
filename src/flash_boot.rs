@@ -6,48 +6,52 @@
 //! in `firmware/`) from 1 MiB. boot-select reads the boot log, copies the
 //! chosen slot's program and files to DRAM with [`load_slot`], checks
 //! their SHA-256 and starts the program with [`start`], passing the slot in
-//! `x0`. The layout, the slot format and the boot log are in the
-//! [`sunxi_flash`] crate, which `sunxi-run --image` and `--slot` build
-//! images with.
+//! `x0`. The layout is in the [`sunxi_flash`] crate, which `sunxi-run
+//! --image` and `--slot` build images with; the slot format and the boot
+//! log are fw-slots', which it re-exports.
 //!
 //! A slot's files land where `sunxi-run --data` would put them, in the same
 //! form, so a program reads them with
 //! [`sunxi_run::data`](crate::sunxi_run::data) however it started.
 //!
 //! An update writes the slot not running ([`update_slot`]) with a
-//! [`SlotWriter`] and, once it checks out, asks for it to be tried
+//! [`SlotWriter`] (`SlotWriter::new(flash, &LAYOUT, slot)`) and, once it
+//! checks out, asks for it to be tried
 //! ([`BootLog::try_slot`]). Started from it, the program calls
 //! [`confirm`] once it knows it works. If it never does (it hangs, and the
 //! watchdog boot-select leaves running resets the board), boot-select goes
 //! back to the old slot when the tries run out. A program started from
 //! flash must therefore feed the watchdog.
 
-pub use sunxi_flash::log::{BootLog, State, Trial};
+pub use sunxi_flash::log::{NorStore, State, Trial};
 pub use sunxi_flash::slot::{self, Header, SlotWriter, WriteError};
-pub use sunxi_flash::{BOOT_LOG, LINK_KEYS, LOAD_RANGE, SLOT_SIZE, Slot};
+pub use sunxi_flash::{BOOT_LOG, LAYOUT, LINK_KEYS, LOAD_RANGE, SLOT_SIZE, Slot};
 
 use crate::spi::Spi0;
 use crate::spi_nor::{self, SpiNor};
-use embedded_storage::nor_flash::ReadNorFlash;
+use embedded_storage::nor_flash::NorFlash;
 
 /// The SPI clock boot-select and [`confirm`] use: a rate the manual gives
 /// sample timing for, well inside what the board manages (spi-flash reads
 /// the whole chip without an error at 24 to 100 MHz).
 pub const HZ: u32 = 60_000_000;
 
-/// A failed load or flash access.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error {
-    /// The flash failed.
-    Flash(spi_nor::Error),
-    /// The slot is not bootable.
-    Slot(slot::Error),
-}
+/// A failed load: the flash failed, or the slot is not bootable.
+pub type Error = WriteError<spi_nor::Error>;
 
-impl From<spi_nor::Error> for Error {
-    fn from(e: spi_nor::Error) -> Self {
-        Self::Flash(e)
-    }
+/// The boot log on `flash`.
+pub type BootLog<F> = sunxi_flash::log::BootLog<NorStore<F>>;
+
+/// Reads the boot log from `flash` (a [`SpiNor`] or `&mut SpiNor`).
+///
+/// # Errors
+///
+/// If the flash fails.
+pub fn boot_log<F: NorFlash>(flash: F) -> Result<BootLog<F>, F::Error>
+where
+    F::Error: core::fmt::Debug,
+{
+    BootLog::open(NorStore::new(flash, LAYOUT.log))
 }
 
 /// The flash, on SPI0 at [`HZ`].
@@ -88,7 +92,7 @@ pub fn confirm() -> Result<bool, spi_nor::Error> {
     let Some(slot) = running_slot() else {
         return Ok(false);
     };
-    BootLog::open(flash()?)?.confirm(slot)
+    boot_log(flash()?)?.confirm(slot)
 }
 
 /// For boot-select: copies `slot`'s program and files to DRAM, then checks
@@ -96,25 +100,17 @@ pub fn confirm() -> Result<bool, spi_nor::Error> {
 ///
 /// # Errors
 ///
-/// [`Error::Slot`] if the slot is not bootable, [`Error::Flash`] if the
-/// flash fails.
+/// [`WriteError::Slot`] if the slot is not bootable, [`WriteError::Flash`]
+/// if the flash fails.
 pub fn load_slot(flash: &mut SpiNor, slot: Slot) -> Result<Header, Error> {
-    let mut bytes = [0; slot::HEADER_SIZE];
-    flash.read(slot.offset(), &mut bytes)?;
-    let header = Header::parse(&bytes).map_err(Error::Slot)?;
-    let mut verifier = header.verifier();
-    for e in header.entries() {
-        let dest = dram(e.addr as usize, e.len as usize);
-        flash.read(slot.offset() + e.offset, dest)?;
-        verifier.update(dest);
-    }
-    verifier.finish().map_err(Error::Slot)?;
-    Ok(header)
+    slot::load(flash, &LAYOUT, slot, |e| {
+        dram(e.addr as usize, e.len as usize)
+    })
 }
 
 #[allow(unsafe_code)]
 fn dram(at: usize, len: usize) -> &'static mut [u8] {
-    // SAFETY: `Header::parse` checked `at..at + len` lies in LOAD_RANGE:
+    // SAFETY: `slot::load` checked `at..at + len` lies in LOAD_RANGE:
     // DRAM, which the SPL set up, below boot-select's own code and stack
     // (link-boot.x), and boot-select is the only program running.
     unsafe { core::slice::from_raw_parts_mut(at as *mut u8, len) }

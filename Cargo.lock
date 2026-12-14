@@ -521,6 +521,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fw-slots"
+version = "0.1.0"
+dependencies = [
+ "embedded-storage",
+ "sha2",
+]
+
+[[package]]
 name = "generator"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1002,8 +1010,7 @@ dependencies = [
 name = "sunxi-flash"
 version = "0.1.0"
 dependencies = [
- "embedded-storage",
- "sha2",
+ "fw-slots",
 ]
 
 [[package]]
