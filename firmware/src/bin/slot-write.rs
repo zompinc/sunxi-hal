@@ -13,7 +13,7 @@
 #![no_main]
 
 use core::fmt::Write;
-use sunxi_hal::flash_boot::{self, BootLog, SlotWriter};
+use sunxi_hal::flash_boot::{self, LAYOUT, SlotWriter};
 use sunxi_hal::{memlog::MemLog, sunxi_run, timer, watchdog};
 
 sunxi_hal::entry!(main);
@@ -33,7 +33,7 @@ fn main() -> ! {
     #[allow(unsafe_code)]
     let image = unsafe { sunxi_run::data(IMAGE) };
     let mut flash = flash_boot::flash().unwrap_or_else(|e| panic!("no flash: {e:?}"));
-    let state = BootLog::open(&mut flash)
+    let state = flash_boot::boot_log(&mut flash)
         .unwrap_or_else(|e| panic!("reading the boot log: {e:?}"))
         .state();
     let slot = flash_boot::update_slot(&state);
@@ -45,7 +45,7 @@ fn main() -> ! {
     .ok();
 
     let t0 = timer::now_us();
-    let mut writer = SlotWriter::new(&mut flash, slot);
+    let mut writer = SlotWriter::new(&mut flash, &LAYOUT, slot);
     for piece in image.chunks(1024) {
         watchdog::feed();
         writer
@@ -56,7 +56,7 @@ fn main() -> ! {
         .finish()
         .unwrap_or_else(|e| panic!("checking: {e:?}"));
     let ms = (timer::now_us() - t0) / 1000;
-    BootLog::open(flash)
+    flash_boot::boot_log(flash)
         .and_then(|mut log| log.try_slot(slot, TRIES))
         .unwrap_or_else(|e| panic!("writing the boot log: {e:?}"));
     writeln!(

@@ -19,7 +19,7 @@
 #![no_main]
 
 use core::fmt::Write;
-use sunxi_hal::flash_boot::{self, BootLog};
+use sunxi_hal::flash_boot;
 use sunxi_hal::{mmu, timer, uart::Uart0, watchdog};
 
 sunxi_hal::entry!(main);
@@ -34,7 +34,7 @@ fn main() -> ! {
     let t0 = timer::now_us();
     let mut flash = flash_boot::flash().unwrap_or_else(|e| panic!("no flash: {e:?}"));
     let mut log =
-        BootLog::open(&mut flash).unwrap_or_else(|e| panic!("reading the boot log: {e:?}"));
+        flash_boot::boot_log(&mut flash).unwrap_or_else(|e| panic!("reading the boot log: {e:?}"));
     let first = log
         .begin_boot()
         .unwrap_or_else(|e| panic!("writing the boot log: {e:?}"));
@@ -45,7 +45,7 @@ fn main() -> ! {
             _ if state.confirmed == slot => "confirmed",
             _ => "unconfirmed",
         };
-        match flash_boot::load_slot(log.flash(), slot) {
+        match flash_boot::load_slot(log.storage(), slot) {
             Ok(header) => {
                 let tries = state
                     .trial

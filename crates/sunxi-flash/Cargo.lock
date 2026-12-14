@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "ab-boot"
+version = "0.1.0"
+source = "git+https://github.com/zompinc/ab-boot#86b9c692659f0cb04ac9492fdeee526d8bdd0b47"
+dependencies = [
+ "embedded-storage",
+ "sha2",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -81,8 +90,7 @@ dependencies = [
 name = "sunxi-flash"
 version = "0.1.0"
 dependencies = [
- "embedded-storage",
- "sha2",
+ "ab-boot",
 ]
 
 [[package]]
