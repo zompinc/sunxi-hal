@@ -9,7 +9,12 @@
 // The registers are reached through raw pointers.
 #![allow(unsafe_code)]
 
+use core::sync::atomic::AtomicBool;
+
 use crate::{mmio, timer};
+
+/// Whether one of the drivers holds the controller.
+pub(crate) static TAKEN: AtomicBool = AtomicBool::new(false);
 
 pub(crate) const BASE: usize = 0x0510_0000;
 pub(crate) const CCU: usize = 0x0300_1000;
@@ -51,9 +56,11 @@ pub(crate) const ISCR: usize = BASE + 0x400;
 pub(crate) const POWER_SOFTCONN: u8 = 1 << 6;
 pub(crate) const POWER_HSENAB: u8 = 1 << 5;
 pub(crate) const POWER_HSMODE: u8 = 1 << 4;
+#[cfg(feature = "usb")]
 pub(crate) const POWER_RESUME: u8 = 1 << 2;
 /// INTRUSB bits.
 pub(crate) const USB_SUSPEND: u8 = 1 << 0;
+#[cfg(feature = "usb")]
 pub(crate) const USB_RESUME: u8 = 1 << 1;
 pub(crate) const USB_RESET: u8 = 1 << 2;
 /// CSR0L bits and the values written (section 2.3.1).
@@ -66,6 +73,7 @@ pub(crate) const CSR0_SERVICED_DATAEND: u8 = 0x48;
 pub(crate) const CSR0_SERVICED_STALL: u8 = 0x60;
 pub(crate) const CSR0_TX: u8 = 0x02;
 pub(crate) const CSR0_TX_DATAEND: u8 = 0x0A;
+#[cfg(feature = "usb")]
 pub(crate) const CSR0_STALL: u8 = 0x20;
 pub(crate) const CSR0_CLEAR_SENTSTALL: u8 = 0x00;
 pub(crate) const CSR0_SERVICED_SETUPEND: u8 = 0x80;
@@ -301,6 +309,7 @@ pub(crate) fn set_halt(n: usize, is_in: bool, halted: bool) {
 }
 
 /// Whether endpoint `n` (1 to 5) is halted in the direction `is_in`.
+#[cfg(feature = "usb")]
 pub(crate) fn is_halted(n: usize, is_in: bool) -> bool {
     indexed(n, || {
         if is_in {

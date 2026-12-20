@@ -11,7 +11,7 @@ repository = "https://github.com/zompinc/sunxi-hal"
 publish = false
 
 [dependencies]
-sunxi-hal       = { path = "..", features = ["critical-section", "embedded-io", "embassy", "usb", "net"] }
+sunxi-hal       = { path = "..", features = ["critical-section", "embedded-io", "embassy", "usb", "usb-function", "net"] }
 # bt-host: the Bluetooth Classic host stack, not on crates.io yet.
 bt-classic      = { git = "https://github.com/zompinc/bt-classic", rev = "1a5587a2b46e8179559e4efd85d821c4a7ee8160" }
 bt-hci          = { version = "0.11", default-features = false }
@@ -31,6 +31,10 @@ static_cell     = "2.1.1"
 # of the copy it reads.
 embedded-storage = "0.3"
 sha2            = { version = "0.11", default-features = false }
+# usb-headset: chapter 9 and the UAC2 headset the call recorder carries,
+# on the polled USB0 controller. Same rev as sunxi-hal's usb-function.
+usb-function    = { git = "https://github.com/zompinc/usb-drivers", rev = "c6de56bb72dc075990704f7adbcc78dd27921780" }
+usb-audio       = { git = "https://github.com/zompinc/usb-drivers", rev = "c6de56bb72dc075990704f7adbcc78dd27921780" }
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so

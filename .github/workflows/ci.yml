@@ -62,6 +62,7 @@ jobs:
           cargo clippy --release -p sunxi-hal --lib -- -D warnings
           cargo clippy --release -p sunxi-hal --lib --no-default-features -- -D warnings
           cargo clippy --release -p sunxi-hal --lib --features usb -- -D warnings
+          cargo clippy --release -p sunxi-hal --lib --features usb-function -- -D warnings
           cargo clippy --release -p sunxi-hal --lib --features net,log -- -D warnings
           cargo clippy --release -p sunxi-hal-firmware --bins -- -D warnings
           (cd tools/sunxi-run && cargo clippy --all-targets -- -D warnings)
@@ -72,7 +73,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
-          cargo doc --no-deps -p sunxi-hal --features usb,net
+          cargo doc --no-deps -p sunxi-hal --features usb,usb-function,net
           (cd tools/sunxi-run && cargo doc --no-deps)
           (cd crates/sunxi-flash && cargo doc --no-deps --features alloc)
 

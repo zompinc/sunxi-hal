@@ -5,10 +5,12 @@
 //! from Mentor's programming guide, the linux-sunxi wiki's register layout
 //! and register dumps of this board; section numbers below refer to it.
 //!
-//! The core runs at full speed (12 Mbit/s): bulk endpoints have 64-byte
-//! packets. Endpoint 0 is the control pipe (64-byte packets), and up to
-//! five more endpoints each get their own number, IN or OUT, with a
-//! single-buffered FIFO.
+//! The core runs at high or full speed ([`Driver::new`]). Endpoint 0 is
+//! the control pipe (64-byte packets), and up to five more endpoints each
+//! get their own number, IN or OUT, with a single-buffered FIFO, or a
+//! double-buffered one for an isochronous endpoint. The register code is
+//! shared with the polled `usb-function` controller
+//! ([`crate::usb_function`]).
 //!
 //! ```ignore
 //! let driver = sunxi_hal::usb::Driver::new();
@@ -65,8 +67,6 @@ static OUT_ENABLED: AtomicU16 = AtomicU16::new(0);
 /// operation started before it is over (the trait's "aborting a control
 /// transfer").
 static EPOCH: AtomicU32 = AtomicU32::new(0);
-/// Whether a [`Driver`] or its [`Bus`] exists.
-static TAKEN: AtomicBool = AtomicBool::new(false);
 /// POWER while connected: `SoftConn`, and `HSEnab` for high speed. Written
 /// whole, never read-modify-write (section 2.2).
 static POWER_ON: AtomicU8 = AtomicU8::new(POWER_SOFTCONN);

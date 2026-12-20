@@ -38,6 +38,8 @@ pub mod timer;
 pub mod uart;
 #[cfg(feature = "usb")]
 pub mod usb;
+#[cfg(feature = "usb-function")]
+pub mod usb_function;
 pub mod uwe5622;
 pub mod uwe5622_bt;
 #[cfg(feature = "net")]

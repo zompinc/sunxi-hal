@@ -1061,6 +1061,8 @@ dependencies = [
  "sha2",
  "static_cell",
  "sunxi-hal",
+ "usb-audio",
+ "usb-function",
 ]
 
 [[package]]
@@ -1206,9 +1208,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "usb-audio"
+version = "0.1.0"
+source = "git+https://github.com/zompinc/usb-drivers?rev=c6de56bb72dc075990704f7adbcc78dd27921780#c6de56bb72dc075990704f7adbcc78dd27921780"
+dependencies = [
+ "usb-function",
+]
+
+[[package]]
 name = "usb-function"
-version = "0.1.1"
-source = "git+https://github.com/zompinc/usb-drivers?rev=f593f5dddc72cc55eccde47c61eeb5925a1092ba#f593f5dddc72cc55eccde47c61eeb5925a1092ba"
+version = "0.1.2"
+source = "git+https://github.com/zompinc/usb-drivers?rev=c6de56bb72dc075990704f7adbcc78dd27921780#c6de56bb72dc075990704f7adbcc78dd27921780"
 
 [[package]]
 name = "valuable"
