@@ -23,6 +23,8 @@ pub mod memlog;
 pub mod mmc;
 mod mmio;
 pub mod mmu;
+#[cfg(any(feature = "usb", feature = "usb-function"))]
+mod musb;
 pub mod rng;
 #[cfg(feature = "rt")]
 pub mod rt;

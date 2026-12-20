@@ -1039,6 +1039,7 @@ dependencies = [
  "sd-card",
  "sha2",
  "sunxi-flash",
+ "usb-function",
  "wpa2-ap",
 ]
 
@@ -1203,6 +1204,11 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "usb-function"
+version = "0.1.1"
+source = "git+https://github.com/zompinc/usb-drivers?rev=f593f5dddc72cc55eccde47c61eeb5925a1092ba#f593f5dddc72cc55eccde47c61eeb5925a1092ba"
 
 [[package]]
 name = "valuable"

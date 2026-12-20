@@ -42,167 +42,9 @@ use embassy_usb_driver::{
     EndpointError, EndpointInfo, EndpointType, Event, Speed, Unsupported,
 };
 
+#[expect(clippy::wildcard_imports, reason = "the core's register map")]
+use crate::musb::*;
 use crate::{irq, mmio, timer};
-
-const BASE: usize = 0x0510_0000;
-const CCU: usize = 0x0300_1000;
-const USB0_CLK_REG: usize = CCU + 0xA70;
-const USB_BGR_REG: usize = CCU + 0xA8C;
-
-// Common registers (section 2.1).
-const POWER: usize = BASE + 0x40;
-const DEVCTL: usize = BASE + 0x41;
-const INDEX: usize = BASE + 0x42;
-const VEND0: usize = BASE + 0x43;
-const INTRTX: usize = BASE + 0x44;
-const INTRRX: usize = BASE + 0x46;
-const INTRTXE: usize = BASE + 0x48;
-const INTRRXE: usize = BASE + 0x4A;
-const INTRUSB: usize = BASE + 0x4C;
-const INTRUSBE: usize = BASE + 0x50;
-// Indexed registers (section 2.3).
-const TXMAXP: usize = BASE + 0x80;
-const CSR0L: usize = BASE + 0x82;
-const CSR0H: usize = BASE + 0x83;
-const TXCSRL: usize = BASE + 0x82;
-const TXCSRH: usize = BASE + 0x83;
-const RXMAXP: usize = BASE + 0x84;
-const RXCSRL: usize = BASE + 0x86;
-const RXCSRH: usize = BASE + 0x87;
-const COUNT: usize = BASE + 0x88;
-const TXFIFOSZ: usize = BASE + 0x90;
-const TXFIFOADD: usize = BASE + 0x92;
-const RXFIFOSZ: usize = BASE + 0x94;
-const RXFIFOADD: usize = BASE + 0x96;
-/// The device address, with INDEX 0 (open question 1 in the spec, settled
-/// on the board).
-const FADDR: usize = BASE + 0x98;
-/// The port controller's ISCR (section 2.5).
-const ISCR: usize = BASE + 0x400;
-
-/// POWER bits.
-const POWER_SOFTCONN: u8 = 1 << 6;
-const POWER_HSENAB: u8 = 1 << 5;
-const POWER_HSMODE: u8 = 1 << 4;
-const POWER_RESUME: u8 = 1 << 2;
-/// INTRUSB bits.
-const USB_SUSPEND: u8 = 1 << 0;
-const USB_RESUME: u8 = 1 << 1;
-const USB_RESET: u8 = 1 << 2;
-/// CSR0L bits and the values written (section 2.3.1).
-const CSR0_RXPKTRDY: u8 = 1 << 0;
-const CSR0_TXPKTRDY: u8 = 1 << 1;
-const CSR0_SENTSTALL: u8 = 1 << 2;
-const CSR0_SETUPEND: u8 = 1 << 4;
-const CSR0_SERVICED: u8 = 0x40;
-const CSR0_SERVICED_DATAEND: u8 = 0x48;
-const CSR0_SERVICED_STALL: u8 = 0x60;
-const CSR0_TX: u8 = 0x02;
-const CSR0_TX_DATAEND: u8 = 0x0A;
-const CSR0_STALL: u8 = 0x20;
-const CSR0_CLEAR_SENTSTALL: u8 = 0x00;
-const CSR0_SERVICED_SETUPEND: u8 = 0x80;
-/// TXCSRL bits and the base value that leaves the clear-by-0 bits alone
-/// (section 2.3.3).
-const TX_PKTRDY: u8 = 1 << 0;
-const TX_FIFONOTEMPTY: u8 = 1 << 1;
-const TX_FLUSH: u8 = 1 << 3;
-const TX_SENDSTALL: u8 = 1 << 4;
-const TX_SENTSTALL: u8 = 1 << 5;
-const TX_CLRDATATOG: u8 = 1 << 6;
-const TX_KEEP: u8 = 0xA6;
-/// TXCSRH: the FIFO is for IN (Mode), and the endpoint is isochronous.
-const TXH_MODE: u8 = 1 << 5;
-const TXH_ISO: u8 = 1 << 6;
-/// RXCSRL bits and the base value (section 2.3.4).
-const RX_PKTRDY: u8 = 1 << 0;
-const RX_FLUSH: u8 = 1 << 4;
-const RX_SENDSTALL: u8 = 1 << 5;
-const RX_SENTSTALL: u8 = 1 << 6;
-const RX_CLRDATATOG: u8 = 1 << 7;
-const RX_KEEP: u8 = 0x45;
-/// RXCSRL with `RxPktRdy` cleared and the other flags kept: releases a
-/// packet.
-const RX_RELEASE: u8 = 0x44;
-/// RXCSRL bit 2: an isochronous packet could not be stored (`OverRun`);
-/// cleared by writing 0.
-const RX_OVERRUN: u8 = 1 << 2;
-/// RXCSRH: the endpoint is isochronous.
-const RXH_ISO: u8 = 1 << 6;
-/// FIFOSZ: double-packet buffering, the FIFO holding two packets.
-const FIFOSZ_DPB: u8 = 1 << 4;
-
-/// Endpoints besides EP0: the core has five pairs (section 3.2).
-const ENDPOINTS: usize = 5;
-/// EP0's packet size, fixed by the core.
-const EP0_MAX_PACKET: usize = 64;
-/// FIFO RAM after EP0's 64 bytes. The H616 manual says 4 KiB + 64; the
-/// spec caps it at the 3072 bytes FEL is seen using until RAMINFO is read
-/// (section 4).
-const FIFO_START: u16 = 64;
-const FIFO_END: u16 = 3072;
-
-fn r8(addr: usize) -> u8 {
-    // SAFETY: an address of a USB0 register, always mapped as Device memory.
-    unsafe { core::ptr::read_volatile(addr as *const u8) }
-}
-fn w8(addr: usize, value: u8) {
-    // SAFETY: as for `r8`.
-    unsafe { core::ptr::write_volatile(addr as *mut u8, value) }
-}
-fn r16(addr: usize) -> u16 {
-    // SAFETY: as for `r8`; the 16-bit registers are 2-byte aligned.
-    unsafe { core::ptr::read_volatile(addr as *const u16) }
-}
-fn w16(addr: usize, value: u16) {
-    // SAFETY: as for `r16`.
-    unsafe { core::ptr::write_volatile(addr as *mut u16, value) }
-}
-/// Endpoint `n`'s FIFO data port (open question 2, settled on the board).
-fn fifo(n: usize) -> usize {
-    BASE + 4 * n
-}
-
-/// Runs `f` with endpoint `n`'s registers selected, in a critical section:
-/// INDEX is one register for all endpoints.
-fn indexed<R>(n: usize, f: impl FnOnce() -> R) -> R {
-    critical_section::with(|_| {
-        #[expect(clippy::cast_possible_truncation, reason = "n < 16")]
-        w8(INDEX, n as u8);
-        f()
-    })
-}
-
-fn r32(addr: usize) -> u32 {
-    // SAFETY: as for `r8`; the FIFO ports are 4-byte aligned.
-    unsafe { core::ptr::read_volatile(addr as *const u32) }
-}
-fn w32(addr: usize, value: u32) {
-    // SAFETY: as for `r32`.
-    unsafe { core::ptr::write_volatile(addr as *mut u32, value) }
-}
-
-/// Reads a packet from endpoint `n`'s FIFO: 32-bit words, then the odd
-/// bytes, as section 2.4 allows (only the last accesses may be narrower).
-fn fifo_read(n: usize, buf: &mut [u8]) {
-    let (words, rest) = buf.as_chunks_mut::<4>();
-    for w in words {
-        *w = r32(fifo(n)).to_le_bytes();
-    }
-    for b in rest {
-        *b = r8(fifo(n));
-    }
-}
-/// Writes a packet to endpoint `n`'s FIFO, the same way.
-fn fifo_write(n: usize, data: &[u8]) {
-    let (words, rest) = data.as_chunks::<4>();
-    for &w in words {
-        w32(fifo(n), u32::from_le_bytes(w));
-    }
-    for &b in rest {
-        w8(fifo(n), b);
-    }
-}
 
 // Shared with the interrupt handler.
 static BUS_WAKER: AtomicWaker = AtomicWaker::new();
@@ -289,18 +131,6 @@ pub fn diagnostics() -> Diagnostics {
     }
 }
 
-/// Each endpoint's FIFO and packet size, set when it is allocated.
-#[derive(Clone, Copy)]
-struct Slot {
-    max_packet: u16,
-    /// FIFOSZ register value: log2(size) - 3, plus [`FIFOSZ_DPB`] for an
-    /// isochronous endpoint.
-    size_code: u8,
-    /// Isochronous: one packet a transfer, no handshake, double-buffered.
-    iso: bool,
-    /// FIFOADD register value: start / 8.
-    address: u16,
-}
 static mut SLOTS: [Option<Slot>; ENDPOINTS + 1] = [None; ENDPOINTS + 1];
 
 fn slot(n: usize) -> Slot {
@@ -385,7 +215,7 @@ fn on_interrupt() {
 /// The USB0 controller as an `embassy-usb` device driver.
 pub struct Driver {
     next_endpoint: usize,
-    next_fifo: u16,
+    fifos: Fifos,
 }
 
 impl Driver {
@@ -424,7 +254,7 @@ impl Driver {
         );
         Self {
             next_endpoint: 1,
-            next_fifo: FIFO_START,
+            fifos: Fifos::new(),
         }
     }
 
@@ -436,8 +266,6 @@ impl Driver {
         if config.ep_type == EndpointType::Control {
             return Err(EndpointAllocError);
         }
-        // An isochronous FIFO holds two packets, so the next is loaded (IN)
-        // or the last kept (OUT) while the core moves one (section 7.6).
         let iso = config.ep_type == EndpointType::Isochronous;
         let n = match config.addr {
             Some(addr) if addr.index() >= self.next_endpoint && addr.index() <= ENDPOINTS => {
@@ -450,27 +278,15 @@ impl Driver {
             return Err(EndpointAllocError);
         }
         let max_packet = config.max_packet_size;
-        let size = max_packet.max(8).next_power_of_two();
-        let fifo = if iso { 2 * size } else { size };
-        // Each FIFO aligned to its own size, as FEL's are (section 4).
-        let start = self.next_fifo.next_multiple_of(fifo);
-        if size > 1024 || start + fifo > FIFO_END {
-            return Err(EndpointAllocError);
-        }
-        #[expect(clippy::cast_possible_truncation, reason = "size <= 1024")]
-        let size_code = (size.trailing_zeros() - 3) as u8 | if iso { FIFOSZ_DPB } else { 0 };
-        let address = start / 8;
-        self.next_fifo = start + fifo;
+        let slot = self
+            .fifos
+            .alloc(max_packet, iso)
+            .ok_or(EndpointAllocError)?;
         self.next_endpoint = n + 1;
         // SAFETY: allocation runs before `start`, on one core; nothing reads
         // the slots yet.
         unsafe {
-            SLOTS[n] = Some(Slot {
-                max_packet,
-                size_code,
-                iso,
-                address,
-            });
+            SLOTS[n] = Some(slot);
         }
         Ok(Endpoint {
             info: EndpointInfo::new(
@@ -543,12 +359,7 @@ impl Drop for Bus {
 fn disconnect() {
     // Only with the controller clocked and out of reset: its registers do
     // not answer otherwise.
-    if mmio::read(USB_BGR_REG) & (1 << 24 | 1 << 8) == (1 << 24 | 1 << 8) {
-        w8(POWER, 0);
-        w8(INTRUSBE, 0);
-        w16(INTRTXE, 0);
-        w16(INTRRXE, 0);
-    }
+    stop();
     irq::disable(irq::Interrupt::UsbOtg);
     IN_ENABLED.store(0, Ordering::Release);
     OUT_ENABLED.store(0, Ordering::Release);
@@ -612,24 +423,13 @@ impl Bus {
         INITS.fetch_add(1, Ordering::Relaxed);
         // Disconnect if FEL left the controller connected, so the host sees
         // an unplug before the new device (section 4, step 1).
-        if mmio::read(USB_BGR_REG) & (1 << 24) != 0 {
-            w8(POWER, 0);
+        if disconnect_fel() {
             Timer::after_millis(50).await;
         }
-        // Clocks and resets: PHY0 reset off and clock on; OTG reset pulsed
-        // with its bus clock on.
-        mmio::modify(USB0_CLK_REG, 0, 1 << 30 | 1 << 29);
-        mmio::modify(USB_BGR_REG, 1 << 24, 0);
-        timer::delay_us(1);
-        mmio::modify(USB_BGR_REG, 0, 1 << 8);
-        mmio::modify(USB_BGR_REG, 0, 1 << 24);
-        // ID forced high (B device, so peripheral), VBUS forced valid; the
-        // change flags written 0 and the port interrupts off (section 4,
-        // step 3).
-        mmio::modify(ISCR, 0xFC7F, 0b11 << 14 | 0b11 << 12 | 0b11 << 10);
+        reset_core();
         // Wait for the B-device session (step 4).
         let mut waited = 0;
-        while r8(DEVCTL) & 0x85 != 0x81 {
+        while !session_ready() {
             if waited == 100 {
                 SESSION_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
                 break;
@@ -637,35 +437,7 @@ impl Bus {
             Timer::after_millis(1).await;
             waited += 1;
         }
-        w8(VEND0, 0);
-        // Full speed only: HSEnab off, SoftConn off (step 5).
-        w8(POWER, 0);
-        w16(INTRTXE, 0);
-        w16(INTRRXE, 0);
-        w8(INTRUSBE, 0);
-        r8(INTRUSB);
-        r16(INTRTX);
-        r16(INTRRX);
-        indexed(0, || {
-            let csr = r8(CSR0L);
-            if csr & CSR0_RXPKTRDY != 0 {
-                w8(CSR0H, 1);
-            }
-            if csr & CSR0_SETUPEND != 0 {
-                w8(CSR0L, CSR0_SERVICED_SETUPEND);
-            }
-            if csr & CSR0_SENTSTALL != 0 {
-                w8(CSR0L, CSR0_CLEAR_SENTSTALL);
-            }
-        });
-        for n in 1..=ENDPOINTS {
-            indexed(n, || {
-                w16(TXMAXP, 0);
-                w16(RXMAXP, 0);
-                w8(TXCSRH, 0);
-                w8(RXCSRH, 0);
-            });
-        }
+        clear_state();
         USB_EVENTS.store(0, Ordering::Release);
         EP0_EVENT.store(false, Ordering::Release);
         IN_ENABLED.store(0, Ordering::Release);
@@ -871,57 +643,20 @@ impl embassy_usb_driver::Bus for Bus {
         let bit = 1u16 << n;
         if ep_addr.is_in() {
             if enabled {
-                let s = slot(n);
-                indexed(n, || {
-                    w8(TXFIFOSZ, s.size_code);
-                    w16(TXFIFOADD, s.address);
-                    w16(TXMAXP, s.max_packet);
-                    w8(TXCSRH, TXH_MODE | if s.iso { TXH_ISO } else { 0 });
-                    // Twice: a double-buffered FIFO may hold two packets.
-                    for _ in 0..2 {
-                        if r8(TXCSRL) & TX_FIFONOTEMPTY != 0 {
-                            w8(TXCSRL, TX_KEEP | TX_FLUSH);
-                        }
-                    }
-                    w8(TXCSRL, TX_KEEP | TX_CLRDATATOG);
-                    w16(INTRTXE, r16(INTRTXE) | bit);
-                });
+                enable_in(n, slot(n), true);
                 IN_ENABLED.fetch_or(bit, Ordering::AcqRel);
             } else {
                 IN_ENABLED.fetch_and(!bit, Ordering::AcqRel);
-                indexed(n, || {
-                    w16(INTRTXE, r16(INTRTXE) & !bit);
-                    if r8(TXCSRL) & (TX_PKTRDY | TX_FIFONOTEMPTY) != 0 {
-                        w8(TXCSRL, TX_KEEP | TX_FLUSH);
-                    }
-                });
+                disable_in(n);
             }
             IN_WAKERS[n].wake();
         } else {
             if enabled {
-                let s = slot(n);
-                indexed(n, || {
-                    w8(RXFIFOSZ, s.size_code);
-                    w16(RXFIFOADD, s.address);
-                    w16(RXMAXP, s.max_packet);
-                    w8(RXCSRH, if s.iso { RXH_ISO } else { 0 });
-                    for _ in 0..2 {
-                        if r8(RXCSRL) & RX_PKTRDY != 0 {
-                            w8(RXCSRL, RX_KEEP | RX_FLUSH);
-                        }
-                    }
-                    w8(RXCSRL, RX_KEEP | RX_CLRDATATOG);
-                    w16(INTRRXE, r16(INTRRXE) | bit);
-                });
+                enable_out(n, slot(n), true);
                 OUT_ENABLED.fetch_or(bit, Ordering::AcqRel);
             } else {
                 OUT_ENABLED.fetch_and(!bit, Ordering::AcqRel);
-                indexed(n, || {
-                    w16(INTRRXE, r16(INTRRXE) & !bit);
-                    if r8(RXCSRL) & RX_PKTRDY != 0 {
-                        w8(RXCSRL, RX_KEEP | RX_FLUSH);
-                    }
-                });
+                disable_out(n);
             }
             OUT_WAKERS[n].wake();
         }
@@ -966,35 +701,12 @@ fn set_stalled(ep_addr: EndpointAddress, stalled: bool) {
         }
         return;
     }
-    // Section 7.4: setting the halt keeps SendStall on; clearing it also
-    // resets the data toggle. Both clear SentStall (a 0 in its bit).
-    indexed(n, || {
-        if ep_addr.is_in() {
-            w8(
-                TXCSRL,
-                (TX_KEEP & !TX_SENTSTALL) | if stalled { TX_SENDSTALL } else { TX_CLRDATATOG },
-            );
-        } else {
-            w8(
-                RXCSRL,
-                (RX_KEEP & !RX_SENTSTALL) | if stalled { RX_SENDSTALL } else { RX_CLRDATATOG },
-            );
-        }
-    });
+    set_halt(n, ep_addr.is_in(), stalled);
 }
 
 fn is_stalled(ep_addr: EndpointAddress) -> bool {
     let n = ep_addr.index();
-    if n == 0 {
-        return false;
-    }
-    indexed(n, || {
-        if ep_addr.is_in() {
-            r8(TXCSRL) & TX_SENDSTALL != 0
-        } else {
-            r8(RXCSRL) & RX_SENDSTALL != 0
-        }
-    })
+    n != 0 && is_halted(n, ep_addr.is_in())
 }
 
 /// A bulk, interrupt or isochronous endpoint, IN or OUT. An isochronous

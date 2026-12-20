@@ -41,6 +41,10 @@ embassy-time-queue-utils = { version = "0.3.2", optional = true }
 # The `usb` feature: the device driver trait embassy-usb drives, and the
 # wakers its endpoints wait on.
 embassy-usb-driver       = { version = "0.3.0", optional = true }
+# The `usb-function` feature: the poll-loop device side the other boards'
+# controllers carry (chapter 9, the `Function` and `Endpoints` traits),
+# so their classes (usb-audio, usb-mtp) run on USB0 too.
+usb-function             = { git = "https://github.com/zompinc/usb-drivers", rev = "f593f5dddc72cc55eccde47c61eeb5925a1092ba", optional = true }
 embassy-sync             = { version = "0.8.0", optional = true }
 embassy-time             = { version = "0.5.1", optional = true }
 # The `net` feature: the UWE5622's Wi-Fi as an embassy-net device, through
@@ -68,6 +72,9 @@ embassy = [
 ]
 # USB0 as a USB device for embassy-usb (`sunxi_hal::usb`).
 usb = ["embassy", "dep:embassy-usb-driver", "dep:embassy-sync", "dep:embassy-time"]
+# USB0 as a polled `usb-function` controller (`sunxi_hal::usb_function`),
+# without embassy.
+usb-function = ["critical-section", "dep:usb-function"]
 # The UWE5622's Wi-Fi access point as an embassy-net device
 # (`sunxi_hal::uwe5622_net`).
 net = ["embassy", "embedded-io", "dep:wpa2-ap", "dep:embassy-net-driver-channel", "dep:embassy-futures", "dep:embassy-sync", "dep:embassy-time"]
