@@ -29,6 +29,9 @@ embedded-storage  = "0.3"
 # The flash layout boot-select and sunxi-run share: slots, their format
 # and the boot log (flash_boot).
 sunxi-flash       = { path = "crates/sunxi-flash" }
+# The SD card protocol over the SD/MMC controller (mmc's `sd_card::Bus`),
+# shared with the other boards' HALs. Same rev as rockchip-hal.
+sd-card           = { git = "https://github.com/zompinc/sd-storage", rev = "60f094fa75f8f7d1083f556d318d20c5d081256e" }
 # The `embassy` feature: the executor, a time driver on the generic timer
 # at embassy-time's 1 MHz tick (as rpi-hal has), and the timer queue it
 # keeps.
