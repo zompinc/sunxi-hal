@@ -111,6 +111,9 @@ const TX_SENDSTALL: u8 = 1 << 4;
 const TX_SENTSTALL: u8 = 1 << 5;
 const TX_CLRDATATOG: u8 = 1 << 6;
 const TX_KEEP: u8 = 0xA6;
+/// TXCSRH: the FIFO is for IN (Mode), and the endpoint is isochronous.
+const TXH_MODE: u8 = 1 << 5;
+const TXH_ISO: u8 = 1 << 6;
 /// RXCSRL bits and the base value (section 2.3.4).
 const RX_PKTRDY: u8 = 1 << 0;
 const RX_FLUSH: u8 = 1 << 4;
@@ -118,6 +121,16 @@ const RX_SENDSTALL: u8 = 1 << 5;
 const RX_SENTSTALL: u8 = 1 << 6;
 const RX_CLRDATATOG: u8 = 1 << 7;
 const RX_KEEP: u8 = 0x45;
+/// RXCSRL with `RxPktRdy` cleared and the other flags kept: releases a
+/// packet.
+const RX_RELEASE: u8 = 0x44;
+/// RXCSRL bit 2: an isochronous packet could not be stored (`OverRun`);
+/// cleared by writing 0.
+const RX_OVERRUN: u8 = 1 << 2;
+/// RXCSRH: the endpoint is isochronous.
+const RXH_ISO: u8 = 1 << 6;
+/// FIFOSZ: double-packet buffering, the FIFO holding two packets.
+const FIFOSZ_DPB: u8 = 1 << 4;
 
 /// Endpoints besides EP0: the core has five pairs (section 3.2).
 const ENDPOINTS: usize = 5;
@@ -280,8 +293,11 @@ pub fn diagnostics() -> Diagnostics {
 #[derive(Clone, Copy)]
 struct Slot {
     max_packet: u16,
-    /// FIFOSZ register value: log2(size) - 3.
+    /// FIFOSZ register value: log2(size) - 3, plus [`FIFOSZ_DPB`] for an
+    /// isochronous endpoint.
     size_code: u8,
+    /// Isochronous: one packet a transfer, no handshake, double-buffered.
+    iso: bool,
     /// FIFOADD register value: start / 8.
     address: u16,
 }
@@ -417,9 +433,12 @@ impl Driver {
         config: &EndpointConfig,
         dir: Direction,
     ) -> Result<Endpoint, EndpointAllocError> {
-        if config.ep_type == EndpointType::Isochronous || config.ep_type == EndpointType::Control {
+        if config.ep_type == EndpointType::Control {
             return Err(EndpointAllocError);
         }
+        // An isochronous FIFO holds two packets, so the next is loaded (IN)
+        // or the last kept (OUT) while the core moves one (section 7.6).
+        let iso = config.ep_type == EndpointType::Isochronous;
         let n = match config.addr {
             Some(addr) if addr.index() >= self.next_endpoint && addr.index() <= ENDPOINTS => {
                 addr.index()
@@ -432,15 +451,16 @@ impl Driver {
         }
         let max_packet = config.max_packet_size;
         let size = max_packet.max(8).next_power_of_two();
+        let fifo = if iso { 2 * size } else { size };
         // Each FIFO aligned to its own size, as FEL's are (section 4).
-        let start = self.next_fifo.next_multiple_of(size);
-        if size > 1024 || start + size > FIFO_END {
+        let start = self.next_fifo.next_multiple_of(fifo);
+        if size > 1024 || start + fifo > FIFO_END {
             return Err(EndpointAllocError);
         }
         #[expect(clippy::cast_possible_truncation, reason = "size <= 1024")]
-        let size_code = (size.trailing_zeros() - 3) as u8;
+        let size_code = (size.trailing_zeros() - 3) as u8 | if iso { FIFOSZ_DPB } else { 0 };
         let address = start / 8;
-        self.next_fifo = start + size;
+        self.next_fifo = start + fifo;
         self.next_endpoint = n + 1;
         // SAFETY: allocation runs before `start`, on one core; nothing reads
         // the slots yet.
@@ -448,6 +468,7 @@ impl Driver {
             SLOTS[n] = Some(Slot {
                 max_packet,
                 size_code,
+                iso,
                 address,
             });
         }
@@ -855,9 +876,12 @@ impl embassy_usb_driver::Bus for Bus {
                     w8(TXFIFOSZ, s.size_code);
                     w16(TXFIFOADD, s.address);
                     w16(TXMAXP, s.max_packet);
-                    w8(TXCSRH, 0x20);
-                    if r8(TXCSRL) & TX_FIFONOTEMPTY != 0 {
-                        w8(TXCSRL, TX_KEEP | TX_FLUSH);
+                    w8(TXCSRH, TXH_MODE | if s.iso { TXH_ISO } else { 0 });
+                    // Twice: a double-buffered FIFO may hold two packets.
+                    for _ in 0..2 {
+                        if r8(TXCSRL) & TX_FIFONOTEMPTY != 0 {
+                            w8(TXCSRL, TX_KEEP | TX_FLUSH);
+                        }
                     }
                     w8(TXCSRL, TX_KEEP | TX_CLRDATATOG);
                     w16(INTRTXE, r16(INTRTXE) | bit);
@@ -880,9 +904,11 @@ impl embassy_usb_driver::Bus for Bus {
                     w8(RXFIFOSZ, s.size_code);
                     w16(RXFIFOADD, s.address);
                     w16(RXMAXP, s.max_packet);
-                    w8(RXCSRH, 0);
-                    if r8(RXCSRL) & RX_PKTRDY != 0 {
-                        w8(RXCSRL, RX_KEEP | RX_FLUSH);
+                    w8(RXCSRH, if s.iso { RXH_ISO } else { 0 });
+                    for _ in 0..2 {
+                        if r8(RXCSRL) & RX_PKTRDY != 0 {
+                            w8(RXCSRL, RX_KEEP | RX_FLUSH);
+                        }
                     }
                     w8(RXCSRL, RX_KEEP | RX_CLRDATATOG);
                     w16(INTRRXE, r16(INTRRXE) | bit);
@@ -971,13 +997,22 @@ fn is_stalled(ep_addr: EndpointAddress) -> bool {
     })
 }
 
-/// A bulk or interrupt endpoint, IN or OUT.
+/// A bulk, interrupt or isochronous endpoint, IN or OUT. An isochronous
+/// one moves one packet per [`read_transfer`] or [`write_transfer`]: the
+/// host takes or sends at most one each interval.
+///
+/// [`read_transfer`]: embassy_usb_driver::EndpointOut::read_transfer
+/// [`write_transfer`]: embassy_usb_driver::EndpointIn::write_transfer
 pub struct Endpoint {
     info: EndpointInfo,
     n: usize,
 }
 
 impl Endpoint {
+    fn iso(&self) -> bool {
+        self.info.ep_type == EndpointType::Isochronous
+    }
+
     fn waker(&self) -> &'static AtomicWaker {
         if self.info.addr.is_in() {
             &IN_WAKERS[self.n]
@@ -1041,6 +1076,7 @@ impl embassy_usb_driver::Endpoint for Endpoint {
 impl embassy_usb_driver::EndpointOut for Endpoint {
     async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
         let max = usize::from(self.info.max_packet_size);
+        let iso = self.iso();
         let mut total = 0;
         loop {
             self.wait_csr(RXCSRL, |csr| csr & RX_PKTRDY != 0).await?;
@@ -1053,13 +1089,19 @@ impl embassy_usb_driver::EndpointOut for Endpoint {
                     return None;
                 }
                 fifo_read(n, &mut buf[total..total + len]);
-                // Release the FIFO: RxPktRdy cleared, other flags kept.
-                w8(RXCSRL, 0x44 | stall);
+                // Release the FIFO: RxPktRdy cleared, other flags kept, but
+                // an isochronous OverRun cleared: it has been seen.
+                let release = if iso {
+                    RX_RELEASE & !RX_OVERRUN
+                } else {
+                    RX_RELEASE
+                };
+                w8(RXCSRL, release | stall);
                 Some(len)
             });
             let len = got.ok_or(EndpointError::BufferOverflow)?;
             total += len;
-            if len < max || total == buf.len() {
+            if iso || len < max || total == buf.len() {
                 return Ok(total);
             }
         }
@@ -1073,6 +1115,9 @@ impl embassy_usb_driver::EndpointIn for Endpoint {
         needs_zlp: bool,
     ) -> Result<(), EndpointDisabledError> {
         let max = usize::from(self.info.max_packet_size);
+        if self.iso() {
+            return self.write_iso(buf).await;
+        }
         let zlp = needs_zlp && !buf.is_empty() && buf.len().is_multiple_of(max);
         let mut chunks = buf.chunks(max);
         let mut first = true;
@@ -1096,5 +1141,22 @@ impl embassy_usb_driver::EndpointIn for Endpoint {
             }
             first = false;
         }
+    }
+}
+
+impl Endpoint {
+    /// Queues one isochronous packet (a longer `buf` is cut to the
+    /// endpoint's packet size) once a half of the FIFO is free.
+    async fn write_iso(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
+        let packet = &buf[..buf.len().min(usize::from(self.info.max_packet_size))];
+        // With double buffering, TxPktRdy clears as soon as the core has a
+        // free half to load (section 7.6).
+        self.wait_csr(TXCSRL, |csr| csr & TX_PKTRDY == 0).await?;
+        let n = self.n;
+        indexed(n, || {
+            fifo_write(n, packet);
+            w8(TXCSRL, TX_KEEP | TX_PKTRDY);
+        });
+        Ok(())
     }
 }
