@@ -7,6 +7,7 @@
 //!           [--fail TEXT[|TEXT...]] [--timeout SECONDS] [--read ADDR+LEN=FILE]...
 //! sunxi-run <elf> --image FILE --selector ELF [--data ADDR=FILE]...
 //! sunxi-run <elf> --slot FILE [--data ADDR=FILE]...
+//! sunxi-run <elf> --update FILE [--data ADDR=FILE]...
 //! sunxi-run --version
 //! ```
 //!
@@ -48,6 +49,11 @@
 //! (`SUNXI_SPL`, built with SPI boot by scripts/build-spl.ps1) at 0, the
 //! boot-select program given by `--selector` as a U-Boot legacy image at
 //! 1 MiB, and the slot in slot A. Write it with the spi-write program.
+//!
+//! `--update FILE` writes the slot signed as an update (ab-boot's `update`),
+//! which the program installs into its spare slot. The product and version
+//! come from the program's symbols `UPDATE_PRODUCT` and `UPDATE_VERSION`;
+//! the signing key is `UPDATE_SIGNING_KEY`, 32 bytes in hex, never printed.
 
 mod fel;
 
@@ -83,6 +89,7 @@ struct Args {
     image: Option<String>,
     selector: Option<String>,
     slot: Option<String>,
+    update: Option<String>,
     port: Option<String>,
     until: Vec<String>,
     timeout: Duration,
@@ -102,6 +109,7 @@ fn parse_args() -> Result<Args> {
     let mut image = None;
     let mut selector = None;
     let mut slot = None;
+    let mut update = None;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -132,6 +140,7 @@ fn parse_args() -> Result<Args> {
             "--image" => image = Some(value("--image")?),
             "--selector" => selector = Some(value("--selector")?),
             "--slot" => slot = Some(value("--slot")?),
+            "--update" => update = Some(value("--update")?),
             "--fail" => fail = value("--fail")?.split('|').map(String::from).collect(),
             "--core" => {
                 let s = value("--core")?;
@@ -156,6 +165,14 @@ fn parse_args() -> Result<Args> {
     if image.is_some() != selector.is_some() {
         return Err("--image and --selector go together".into());
     }
+    if [&image, &slot, &update]
+        .iter()
+        .filter(|o| o.is_some())
+        .count()
+        > 1
+    {
+        return Err("--image, --slot and --update each write a file: give one".into());
+    }
     if !read.is_empty() && until.is_empty() {
         return Err("--read needs --until, to know when the memory is ready".into());
     }
@@ -166,6 +183,7 @@ fn parse_args() -> Result<Args> {
         image,
         selector,
         slot,
+        update,
         elf: elf.ok_or("usage: sunxi-run <elf> [--port PORT] [--until TEXT] [--timeout S]")?,
         port,
         until,
@@ -187,6 +205,9 @@ struct Program {
     entry: u32,
     /// Where its memory console is, if it has one.
     log: Option<u32>,
+    /// The ELF file as read, so `--update` signs the version of the same
+    /// bytes the image came from.
+    elf: Vec<u8>,
 }
 
 /// The memory console's header, as `sunxi_hal::memlog` lays it out.
@@ -233,11 +254,14 @@ fn load_elf(path: &str) -> Result<Program> {
         .map(|s| u32::try_from(s.address()).map_err(too_big))
         .transpose()?;
     // The ranges are below 4 GiB, so these fit.
+    let base = u32::try_from(base).map_err(too_big)?;
+    let entry = u32::try_from(file.entry()).map_err(too_big)?;
     Ok(Program {
-        base: u32::try_from(base).map_err(too_big)?,
+        base,
         image,
-        entry: u32::try_from(file.entry()).map_err(too_big)?,
+        entry,
         log,
+        elf: data,
     })
 }
 
@@ -344,6 +368,21 @@ fn slot_image(program: &Program, data: &[(u32, String)]) -> Result<Vec<u8>> {
     let files: Vec<_> = files.iter().map(|(a, b)| (*a, b.as_slice())).collect();
     sunxi_flash::slot::build(&sunxi_flash::LAYOUT, program.base, &program.image, &files)
         .map_err(|e| format!("the slot: {e:?} (at most 6 MiB, in DRAM below 0x7f000000)"))
+}
+
+/// Writes the signed update of `program`, read from `elf` (see `--update`).
+fn write_update(elf: &str, program: &Program, data: &[(u32, String)], path: &str) -> Result<()> {
+    use sunxi_flash::update::host;
+    let slot = slot_image(program, data)?;
+    let key = host::signing_key_from_env().map_err(|e| e.to_string())?;
+    let (update, product) =
+        host::sign_program(&program.elf, &slot, &key).map_err(|e| format!("{elf}: {e}"))?;
+    // Written whole or not at all, so a failure never leaves part of one.
+    let part = format!("{path}.part");
+    std::fs::write(&part, &update).map_err(|e| format!("{part}: {e}"))?;
+    std::fs::rename(&part, path).map_err(|e| format!("{path}: {e}"))?;
+    eprintln!("sunxi-run: wrote {path}: {product}, {} bytes", update.len());
+    Ok(())
 }
 
 /// Writes the SPI flash image that boots `program` (see `--image`).
@@ -587,21 +626,34 @@ fn console(
     Ok(false)
 }
 
-fn run() -> Result<bool> {
-    let args = parse_args()?;
-    let program = load_elf(&args.elf)?;
+/// Writes the file `--image`, `--update` or `--slot` asks for, if any: these
+/// touch no board.
+fn write_file(args: &Args, program: &Program) -> Result<bool> {
     if let (Some(path), Some(selector)) = (&args.image, &args.selector) {
-        flash_image(&program, &args.data, selector, path)?;
+        flash_image(program, &args.data, selector, path)?;
+        return Ok(true);
+    }
+    if let Some(path) = &args.update {
+        write_update(&args.elf, program, &args.data, path)?;
         return Ok(true);
     }
     if let Some(path) = &args.slot {
-        let slot = slot_image(&program, &args.data)?;
+        let slot = slot_image(program, &args.data)?;
         std::fs::write(path, &slot).map_err(|e| format!("{path}: {e}"))?;
         eprintln!(
             "sunxi-run: wrote {path}: {} bytes, {} files",
             slot.len(),
             args.data.len()
         );
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn run() -> Result<bool> {
+    let args = parse_args()?;
+    let program = load_elf(&args.elf)?;
+    if write_file(&args, &program)? {
         return Ok(true);
     }
     let data = args
