@@ -1307,7 +1307,7 @@ source = "git+https://github.com/zompinc/usb-drivers?rev=1ab34dc44f5c5da29c2c04d
 [[package]]
 name = "usb-host"
 version = "0.1.0"
-source = "git+https://github.com/zompinc/usb-drivers?rev=cd1398411a2883d10923756a9bde59035b200aa8#cd1398411a2883d10923756a9bde59035b200aa8"
+source = "git+https://github.com/zompinc/usb-drivers?rev=4452195063f0a86e6c3d2ddc0bd597a5b5f13e13#4452195063f0a86e6c3d2ddc0bd597a5b5f13e13"
 
 [[package]]
 name = "usb-mtp"
