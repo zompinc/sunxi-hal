@@ -1,14 +1,16 @@
 //! USB1, the board's host-only USB-C port, for a USB host driver: the
-//! clocks, resets and PHY of HCI1, and what its OHCI controller needs from
-//! the board ([`Ohci`] registers, [`Uncached`] memory for its descriptors
-//! and buffers, and a [`Clock`]). The driver itself is `usb-host`'s: with
-//! the `usb-host` feature, these implement its traits, so
-//! `usb_host::ohci::Controller::start` takes them as its `Parts`.
+//! clocks, resets and PHY of HCI1, and what its controllers need from the
+//! board ([`Registers`], [`Uncached`] memory for their descriptors and
+//! buffers, and a [`Clock`]). The drivers are `usb-host`'s: with the
+//! `usb-host` feature these implement its traits, so
+//! `usb_host::ehci::Controller::start` and `usb_host::ohci::Controller::start`
+//! take them as their `Parts`.
 //!
-//! HCI1 is an EHCI and an OHCI sharing one port and one PHY (H616 manual,
-//! 9.5). The EHCI is left unstarted (`CONFIGFLAG` 0), so the port belongs
-//! to the OHCI: full and low speed, which is what USB earphones use. The
-//! port's 5 V is always on, from the board's supply.
+//! HCI1 is an EHCI (high speed) and an OHCI (full and low speed) sharing
+//! one port and one PHY (H616 manual, 9.5). [`power_up`] leaves the port
+//! with the OHCI (`CONFIGFLAG` 0); a started EHCI takes it, and hands a
+//! full- or low-speed device back to the OHCI. The port's 5 V is always on,
+//! from the board's supply.
 
 #![allow(unsafe_code)]
 
@@ -17,9 +19,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{ccu, mmio, mmu, timer};
 
-/// HCI1's EHCI registers; the OHCI's, the HCI interface and the PHY
-/// control follow in the same block.
-const EHCI1: usize = 0x0520_0000;
+/// HCI1's EHCI registers (EHCI 1.0); the OHCI's, the HCI interface and
+/// the PHY control follow in the same block.
+pub const EHCI1: usize = 0x0520_0000;
 /// HCI1's OHCI registers (OHCI 1.0a).
 pub const OHCI1: usize = EHCI1 + 0x400;
 /// The EHCI's Configured Flag: 0 routes the port to the OHCI.
@@ -80,32 +82,34 @@ pub fn power_down() {
     mmio::modify(USB1_CLK_REG, OHCI_12M | PHY_CLOCK | PHY_RESET, 0);
 }
 
-/// HCI1's OHCI registers, by byte offset from [`OHCI1`].
+/// One of HCI1's controllers' registers, by byte offset from its base.
 #[derive(Debug)]
-pub struct Ohci(());
+pub struct Registers {
+    base: usize,
+}
 
-impl Ohci {
-    /// The registers, after [`power_up`].
+impl Registers {
+    /// The EHCI's, after [`power_up`].
     #[must_use]
-    pub const fn new() -> Self {
-        Self(())
+    pub const fn ehci() -> Self {
+        Self { base: EHCI1 }
+    }
+
+    /// The OHCI's, after [`power_up`].
+    #[must_use]
+    pub const fn ohci() -> Self {
+        Self { base: OHCI1 }
     }
 
     /// The register at `offset`.
     #[must_use]
     pub fn read32(&self, offset: u32) -> u32 {
-        mmio::read(OHCI1 + offset as usize)
+        mmio::read(self.base + offset as usize)
     }
 
     /// Writes the register at `offset`.
     pub fn write32(&mut self, offset: u32, value: u32) {
-        mmio::write(OHCI1 + offset as usize, value);
-    }
-}
-
-impl Default for Ohci {
-    fn default() -> Self {
-        Self::new()
+        mmio::write(self.base + offset as usize, value);
     }
 }
 
@@ -225,13 +229,13 @@ impl Clock {
 }
 
 #[cfg(feature = "usb-host")]
-impl ::usb_host::Registers for Ohci {
+impl ::usb_host::Registers for Registers {
     fn read32(&self, offset: u32) -> u32 {
-        Ohci::read32(self, offset)
+        Registers::read32(self, offset)
     }
 
     fn write32(&mut self, offset: u32, value: u32) {
-        Ohci::write32(self, offset, value);
+        Registers::write32(self, offset, value);
     }
 }
 
