@@ -45,6 +45,9 @@ embassy-usb-driver       = { version = "0.3.0", optional = true }
 # controllers carry (chapter 9, the `Function` and `Endpoints` traits),
 # so their classes (usb-audio, usb-mtp) run on USB0 too.
 usb-function             = { git = "https://github.com/zompinc/usb-drivers", rev = "1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83", optional = true }
+# usb_host's traits for usb-host's OHCI driver. Pinned to usb-drivers#11
+# (feature/ohci) until it merges.
+usb-host                 = { git = "https://github.com/zompinc/usb-drivers", rev = "cd1398411a2883d10923756a9bde59035b200aa8", default-features = false, features = ["ohci"], optional = true }
 embassy-sync             = { version = "0.8.0", optional = true }
 embassy-time             = { version = "0.5.1", optional = true }
 # The `net` feature: the UWE5622's Wi-Fi as an embassy-net device, through
@@ -75,6 +78,9 @@ usb = ["embassy", "dep:embassy-usb-driver", "dep:embassy-sync", "dep:embassy-tim
 # USB0 as a polled `usb-function` controller (`sunxi_hal::usb_function`),
 # without embassy.
 usb-function = ["critical-section", "dep:usb-function"]
+# USB1 (`sunxi_hal::usb_host`) behind usb-host's traits, for its OHCI
+# driver.
+usb-host = ["dep:usb-host"]
 # The UWE5622's Wi-Fi access point as an embassy-net device
 # (`sunxi_hal::uwe5622_net`).
 net = ["embassy", "embedded-io", "dep:wpa2-ap", "dep:embassy-net-driver-channel", "dep:embassy-futures", "dep:embassy-sync", "dep:embassy-time"]

@@ -1,7 +1,9 @@
 //! USB1, the board's host-only USB-C port, for a USB host driver: the
 //! clocks, resets and PHY of HCI1, and what its OHCI controller needs from
 //! the board ([`Ohci`] registers, [`Uncached`] memory for its descriptors
-//! and buffers, and a [`Clock`]). The driver itself is `usb-host`'s.
+//! and buffers, and a [`Clock`]). The driver itself is `usb-host`'s: with
+//! the `usb-host` feature, these implement its traits, so
+//! `usb_host::ohci::Controller::start` takes them as its `Parts`.
 //!
 //! HCI1 is an EHCI and an OHCI sharing one port and one PHY (H616 manual,
 //! 9.5). The EHCI is left unstarted (`CONFIGFLAG` 0), so the port belongs
@@ -219,5 +221,58 @@ impl Clock {
     /// Waits at least `nanos`.
     pub fn sleep_nanos(&mut self, nanos: u64) {
         timer::delay_us(nanos.div_ceil(1000));
+    }
+}
+
+#[cfg(feature = "usb-host")]
+impl ::usb_host::Registers for Ohci {
+    fn read32(&self, offset: u32) -> u32 {
+        Ohci::read32(self, offset)
+    }
+
+    fn write32(&mut self, offset: u32, value: u32) {
+        Ohci::write32(self, offset, value);
+    }
+}
+
+#[cfg(feature = "usb-host")]
+impl ::usb_host::Dma for Uncached {
+    fn len(&self) -> usize {
+        Uncached::len(self)
+    }
+
+    fn read32(&self, offset: usize) -> u32 {
+        Uncached::read32(self, offset)
+    }
+
+    fn write32(&mut self, offset: usize, value: u32) {
+        Uncached::write32(self, offset, value);
+    }
+
+    fn read8(&self, offset: usize) -> u8 {
+        Uncached::read8(self, offset)
+    }
+
+    fn write8(&mut self, offset: usize, value: u8) {
+        Uncached::write8(self, offset, value);
+    }
+
+    fn device_address(&self, offset: usize) -> Option<u32> {
+        Uncached::device_address(self, offset)
+    }
+
+    fn barrier(&self) {
+        Uncached::barrier(self);
+    }
+}
+
+#[cfg(feature = "usb-host")]
+impl ::usb_host::Clock for Clock {
+    fn now_nanos(&self) -> u64 {
+        Clock::now_nanos(self)
+    }
+
+    fn sleep_nanos(&mut self, nanos: u64) {
+        Clock::sleep_nanos(self, nanos);
     }
 }

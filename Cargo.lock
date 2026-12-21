@@ -1121,6 +1121,7 @@ dependencies = [
  "sha2",
  "sunxi-flash",
  "usb-function",
+ "usb-host",
  "wpa2-ap",
 ]
 
@@ -1144,6 +1145,7 @@ dependencies = [
  "sunxi-hal",
  "usb-audio",
  "usb-function",
+ "usb-host",
  "usb-mtp",
 ]
 
@@ -1301,6 +1303,11 @@ dependencies = [
 name = "usb-function"
 version = "0.1.2"
 source = "git+https://github.com/zompinc/usb-drivers?rev=1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83#1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83"
+
+[[package]]
+name = "usb-host"
+version = "0.1.0"
+source = "git+https://github.com/zompinc/usb-drivers?rev=cd1398411a2883d10923756a9bde59035b200aa8#cd1398411a2883d10923756a9bde59035b200aa8"
 
 [[package]]
 name = "usb-mtp"

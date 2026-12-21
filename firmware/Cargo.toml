@@ -11,7 +11,7 @@ repository = "https://github.com/zompinc/sunxi-hal"
 publish = false
 
 [dependencies]
-sunxi-hal       = { path = "..", features = ["critical-section", "embedded-io", "embassy", "usb", "usb-function", "net"] }
+sunxi-hal       = { path = "..", features = ["critical-section", "embedded-io", "embassy", "usb", "usb-function", "usb-host", "net"] }
 # bt-host: the Bluetooth Classic host stack, not on crates.io yet.
 bt-classic      = { git = "https://github.com/zompinc/bt-classic", rev = "1a5587a2b46e8179559e4efd85d821c4a7ee8160" }
 bt-hci          = { version = "0.11", default-features = false }
@@ -36,6 +36,7 @@ sha2            = { version = "0.11", default-features = false }
 usb-function    = { git = "https://github.com/zompinc/usb-drivers", rev = "1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83" }
 usb-audio       = { git = "https://github.com/zompinc/usb-drivers", rev = "1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83" }
 usb-mtp         = { git = "https://github.com/zompinc/usb-drivers", rev = "1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83" }
+usb-host        = { git = "https://github.com/zompinc/usb-drivers", rev = "cd1398411a2883d10923756a9bde59035b200aa8", default-features = false, features = ["ohci"] }
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so
