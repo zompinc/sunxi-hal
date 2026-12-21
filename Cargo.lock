@@ -1121,6 +1121,7 @@ dependencies = [
  "sha2",
  "sunxi-flash",
  "usb-function",
+ "usb-host",
  "wpa2-ap",
 ]
 
@@ -1144,6 +1145,7 @@ dependencies = [
  "sunxi-hal",
  "usb-audio",
  "usb-function",
+ "usb-host",
  "usb-mtp",
 ]
 
@@ -1292,7 +1294,7 @@ dependencies = [
 [[package]]
 name = "usb-audio"
 version = "0.1.0"
-source = "git+https://github.com/zompinc/usb-drivers?rev=1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83#1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83"
+source = "git+https://github.com/zompinc/usb-drivers?rev=ee4fd0787bd996cd720b441ed0e84b204a200c43#ee4fd0787bd996cd720b441ed0e84b204a200c43"
 dependencies = [
  "usb-function",
 ]
@@ -1300,12 +1302,17 @@ dependencies = [
 [[package]]
 name = "usb-function"
 version = "0.1.2"
-source = "git+https://github.com/zompinc/usb-drivers?rev=1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83#1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83"
+source = "git+https://github.com/zompinc/usb-drivers?rev=ee4fd0787bd996cd720b441ed0e84b204a200c43#ee4fd0787bd996cd720b441ed0e84b204a200c43"
+
+[[package]]
+name = "usb-host"
+version = "0.1.0"
+source = "git+https://github.com/zompinc/usb-drivers?rev=ee4fd0787bd996cd720b441ed0e84b204a200c43#ee4fd0787bd996cd720b441ed0e84b204a200c43"
 
 [[package]]
 name = "usb-mtp"
 version = "0.1.0"
-source = "git+https://github.com/zompinc/usb-drivers?rev=1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83#1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83"
+source = "git+https://github.com/zompinc/usb-drivers?rev=ee4fd0787bd996cd720b441ed0e84b204a200c43#ee4fd0787bd996cd720b441ed0e84b204a200c43"
 dependencies = [
  "usb-function",
 ]

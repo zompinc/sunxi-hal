@@ -40,6 +40,7 @@ pub mod uart;
 pub mod usb;
 #[cfg(feature = "usb-function")]
 pub mod usb_function;
+pub mod usb_host;
 pub mod uwe5622;
 pub mod uwe5622_bt;
 #[cfg(feature = "net")]

@@ -9,7 +9,9 @@
 //! | --------------------------- | --------------------------- | ---------------------------- |
 //! | `0x0000_0000 - 0x0020_0000` | boot ROM, SRAM A1, SRAM A2  | Normal, write-back cached    |
 //! | `0x0020_0000 - 0x4000_0000` | peripherals                 | Device-nGnRnE, never execute |
-//! | `0x4000_0000 - 0x1_0000_0000` | DRAM (up to 3 GiB of it)  | Normal, write-back cached    |
+//! | `0x4000_0000 - 0x7FE0_0000` | DRAM                        | Normal, write-back cached    |
+//! | `0x7FE0_0000 - 0x8000_0000` | DRAM: [`UNCACHED`]          | Normal, not cached           |
+//! | `0x8000_0000 - 0x1_0000_0000` | DRAM (up to 2 GiB more)   | Normal, write-back cached    |
 //!
 //! Memory that something other than this core reads or writes while the
 //! program runs must then be cleaned or invalidated by hand. Today that is
@@ -17,6 +19,12 @@
 //! its caches off (`MemLog` cleans each write to memory itself), and the
 //! [`rng`](crate::rng) task buffers, which the Crypto Engine reads and
 //! writes by DMA.
+//!
+//! [`UNCACHED`] is for structures a DMA engine and this core both keep
+//! changing, such as a USB host controller's descriptors, where cleaning
+//! by hand would race the engine: the core reads and writes it straight
+//! to memory. It is the top 2 MiB of the smallest board's 1 GiB, above
+//! boot-select's stack, so nothing else is loaded there.
 
 #![allow(unsafe_code)]
 
@@ -34,16 +42,27 @@ unsafe impl Sync for Table {}
 static LEVEL1: Table = Table(UnsafeCell::new([0; 512]));
 /// Level 2 for the first GiB, in 2 MiB blocks.
 static LEVEL2: Table = Table(UnsafeCell::new([0; 512]));
+/// Level 2 for the second GiB (the first of DRAM), in 2 MiB blocks.
+static LEVEL2_DRAM: Table = Table(UnsafeCell::new([0; 512]));
+
+/// The start of DRAM that stays uncached with the MMU on: one 2 MiB block,
+/// [`UNCACHED_LEN`] long. Without the MMU all memory is uncached anyway.
+pub const UNCACHED: usize = 0x7FE0_0000;
+/// Its length.
+pub const UNCACHED_LEN: usize = 2 << 20;
 
 /// MAIR: attribute 0 is Device-nGnRnE, attribute 1 Normal memory,
-/// write-back with read and write allocation, inner and outer.
-const MAIR: u64 = 0xFF << 8;
+/// write-back with read and write allocation, inner and outer, and
+/// attribute 2 Normal memory, not cached.
+const MAIR: u64 = 0xFF << 8 | 0x44 << 16;
 
 /// Descriptor bits: a block, and the access flag (without it the first
 /// access faults).
 const BLOCK: u64 = 0b01 | 1 << 10;
 /// Normal memory (attribute 1), inner shareable.
 const NORMAL: u64 = BLOCK | 1 << 2 | 0b11 << 8;
+/// Normal memory, not cached (attribute 2), inner shareable.
+const NORMAL_UNCACHED: u64 = BLOCK | 2 << 2 | 0b11 << 8;
 /// Device memory (attribute 0), never executed: XN at EL3 and EL2, UXN and
 /// PXN at EL1. Without it the core may fetch instructions from a
 /// peripheral speculatively.
@@ -69,13 +88,29 @@ pub fn enable() {
     }
     // SAFETY: the tables are this module's statics and the MMU is off, so
     // nothing walks them while they are written.
-    let (l1, l2) = unsafe { (&mut *LEVEL1.0.get(), &mut *LEVEL2.0.get()) };
+    let (l1, l2, dram) = unsafe {
+        (
+            &mut *LEVEL1.0.get(),
+            &mut *LEVEL2.0.get(),
+            &mut *LEVEL2_DRAM.0.get(),
+        )
+    };
     l2[0] = NORMAL;
     for (i, entry) in l2.iter_mut().enumerate().skip(1) {
         *entry = (i as u64) << 21 | DEVICE;
     }
+    for (i, entry) in dram.iter_mut().enumerate() {
+        let at = 1 << 30 | (i as u64) << 21;
+        *entry = at
+            | if at == UNCACHED as u64 {
+                NORMAL_UNCACHED
+            } else {
+                NORMAL
+            };
+    }
     l1[0] = l2.as_ptr() as u64 | TABLE;
-    for (i, entry) in l1.iter_mut().enumerate().take(4).skip(1) {
+    l1[1] = dram.as_ptr() as u64 | TABLE;
+    for (i, entry) in l1.iter_mut().enumerate().take(4).skip(2) {
         *entry = (i as u64) << 30 | NORMAL;
     }
     let ttbr = l1.as_ptr() as u64;
