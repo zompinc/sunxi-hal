@@ -18,9 +18,9 @@
 
 use core::ops::Range;
 
-pub use ab_boot::{Layout, LogArea, Slot, from_handoff, handoff, log, slot};
 #[cfg(feature = "update")]
 pub use ab_boot::update;
+pub use ab_boot::{Layout, LogArea, Slot, from_handoff, handoff, log, slot};
 
 /// The flash's erase unit.
 pub const SECTOR: u32 = 4096;
