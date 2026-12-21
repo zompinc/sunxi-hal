@@ -47,6 +47,11 @@ const PHY_CLOCK: u32 = 1 << 29;
 /// PLL.
 const OHCI_12M_SOURCE: u32 = 0b11 << 24;
 const OHCI_12M_FROM_24M: u32 = 0b01 << 24;
+/// USB2 clocks (3.3.5.102), laid out as USB1's. HCI1's EHCI never runs
+/// its schedules (`USBSTS` stays clear) unless PHY2 is out of reset and
+/// clocked as well: found on the board, not in the manual. FEL leaves
+/// PHY2 on, a boot from SPI flash doesn't.
+const USB2_CLK_REG: usize = ccu::BASE + 0xA78;
 /// The USB bus gates and resets (3.3.5.104): HCI1's EHCI and OHCI.
 const USB_BGR_REG: usize = ccu::BASE + 0xA8C;
 const EHCI1_RESET: u32 = 1 << 21;
@@ -65,6 +70,7 @@ pub fn power_up() {
         OHCI_12M | PHY_CLOCK | OHCI_12M_FROM_24M,
     );
     mmio::modify(USB1_CLK_REG, 0, PHY_RESET);
+    mmio::modify(USB2_CLK_REG, 0, PHY_CLOCK | PHY_RESET);
     mmio::modify(USB_BGR_REG, 0, EHCI1_GATE | OHCI1_GATE);
     timer::delay_us(10);
     mmio::modify(USB_BGR_REG, 0, EHCI1_RESET | OHCI1_RESET);
@@ -74,7 +80,8 @@ pub fn power_up() {
     timer::delay_us(10);
 }
 
-/// Turns HCI1 off again, PHY first: the port loses its device.
+/// Turns HCI1 off again, PHY first: the port loses its device. Leaves
+/// PHY2 on, which FEL may be relying on.
 pub fn power_down() {
     mmio::modify(PHY_CTRL, 0, SIDDQ);
     mmio::modify(USB_BGR_REG, EHCI1_RESET | OHCI1_RESET, 0);
