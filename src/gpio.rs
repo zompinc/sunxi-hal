@@ -51,6 +51,9 @@ pub mod function {
     pub const OUTPUT: u8 = 1;
     /// PH0 and PH1: UART0 TX and RX.
     pub const PH_UART0: u8 = 2;
+    /// PF0 to PF5: MMC0 (the card slot) data 1, data 0, clock, command,
+    /// data 3 and data 2.
+    pub const PF_MMC0: u8 = 2;
     /// PG0 to PG5: MMC1 (SDIO) clock, command and data 0 to 3.
     pub const PG_MMC1: u8 = 2;
     /// PC0, PC2, PC3 and PC4: SPI0 clock, MOSI, chip select 0 and MISO

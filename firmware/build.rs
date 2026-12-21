@@ -19,6 +19,7 @@ const DRAM_PROGRAMS: &[&str] = &[
     "spi-flash",
     "spi-write",
     "slot-write",
+    "sd-card",
 ];
 
 fn main() {

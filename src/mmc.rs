@@ -1,12 +1,17 @@
 //! The SD/MMC host controllers (SMHC), polled: commands, data transfers
 //! through the FIFO, the card clock and the bus width.
 //!
+//! Controller 0 (`MMC0`, on PF0 to PF5) is the board's card slot
+//! ([`Mmc::card_slot`]); it implements [`sd_card::Bus`], so the `sd-card`
+//! crate the other boards' HALs share runs the card protocol on it.
 //! Controller 1 (`MMC1`, on PG0 to PG5) is wired to the Wi-Fi and Bluetooth
 //! module on the Orange Pi Zero 2W. The H616's controllers run in the "new
 //! timing mode", in which the card clock is half the module clock that the
 //! CCU provides.
 
-use crate::{ccu, mmio, timer};
+use crate::{ccu, gpio, mmio, timer};
+
+pub use sd_card::{self, Data, Response};
 
 /// Base address of controller 0; controller `n` is `0x1000 * n` above it.
 pub const MMC0_BASE: usize = 0x0402_0000;
@@ -84,19 +89,9 @@ const SAMP_DL_SOFTWARE: u32 = 1 << 7;
 
 /// How long a command may take before [`Error::Hung`].
 const COMMAND_TIMEOUT_US: u64 = 100_000;
-
-/// What the card is expected to answer with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Response {
-    /// No response.
-    None,
-    /// A 48-bit response with a CRC (R1, R5, R6, R7).
-    Short,
-    /// A 48-bit response without a valid CRC (R3, R4).
-    ShortNoCrc,
-    /// A 136-bit response (R2).
-    Long,
-}
+/// How long a card may stay busy after a [`Response::ShortBusy`] command
+/// (CMD7, CMD12) or a write before [`Error::Hung`].
+const BUSY_TIMEOUT_US: u64 = 1_000_000;
 
 /// Why a command failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +158,21 @@ impl Mmc {
             base,
             init_pending: true,
         }
+    }
+
+    /// Opens controller 0 on the card slot: routes PF0 to PF5 to it, with
+    /// pull-ups on the command and data lines, and leaves the card clock
+    /// off. [`sd_card::Card::new`] takes it from there.
+    #[must_use]
+    pub fn card_slot() -> Self {
+        for pin in 0..6 {
+            gpio::set_function(gpio::Port::F, pin, gpio::function::PF_MMC0);
+            // PF2 is the clock, which the controller drives.
+            if pin != 2 {
+                gpio::set_pull(gpio::Port::F, pin, gpio::Pull::Up);
+            }
+        }
+        Self::new(0)
     }
 
     /// Sets the card clock to at most `hz` from `source` and turns it on;
@@ -239,12 +249,17 @@ impl Mmc {
         self.start(index, arg, response, 0)?;
         let resp = self.response();
         mmio::write(self.base + RINTSTS, 0xFFFF_FFFF);
+        if response == Response::ShortBusy {
+            self.wait_not_busy()?;
+        }
         Ok(resp)
     }
 
-    /// Sends command `index` with `arg`, then reads `buf.len()` bytes in
-    /// blocks of `block` bytes through the FIFO; returns the response as
-    /// [`command`](Self::command) does.
+    /// Sends command `index` with `arg`, expecting `response`, and moves
+    /// `data` in blocks of `block` bytes through the FIFO; returns the
+    /// response as [`command`](Self::command) does. A write returns once
+    /// the data is over, without waiting for the card to finish
+    /// programming ([`card_busy`](Self::card_busy)).
     ///
     /// # Errors
     ///
@@ -253,7 +268,114 @@ impl Mmc {
     ///
     /// # Panics
     ///
-    /// If `buf.len()` is not a multiple of `block`, or `block` of 4.
+    /// If the data is not a whole number of blocks, or `block` of 4.
+    pub fn data_command(
+        &mut self,
+        index: u8,
+        arg: u32,
+        response: Response,
+        data: Data<'_>,
+        block: u32,
+    ) -> Result<[u32; 4], Error> {
+        match data {
+            Data::Read(buf) => {
+                self.prepare_data(block, buf.len());
+                self.start(index, arg, response, CMD_DATA)?;
+                let resp = self.response();
+                for word in buf.as_chunks_mut::<4>().0 {
+                    self.wait_fifo(STATUS_FIFO_EMPTY)?;
+                    *word = mmio::read(self.base + FIFO).to_le_bytes();
+                }
+                self.finish_data()?;
+                Ok(resp)
+            }
+            Data::Write(buf) => {
+                let resp = self.start_write(index, arg, response, block, buf.len())?;
+                for word in buf.as_chunks::<4>().0 {
+                    self.wait_fifo(STATUS_FIFO_FULL)?;
+                    mmio::write(self.base + FIFO, u32::from_le_bytes(*word));
+                }
+                self.finish_data()?;
+                Ok(resp)
+            }
+        }
+    }
+
+    /// Sends write command `index` with `arg` for `len` bytes in blocks of
+    /// `block` bytes, and returns its response without moving any data:
+    /// [`push`](Self::push) feeds the FIFO, and
+    /// [`write_over`](Self::write_over) says when the data is over. The
+    /// controller stops the card clock while the FIFO is empty.
+    ///
+    /// # Errors
+    ///
+    /// As [`command`](Self::command).
+    ///
+    /// # Panics
+    ///
+    /// As [`data_command`](Self::data_command).
+    pub fn start_write(
+        &mut self,
+        index: u8,
+        arg: u32,
+        response: Response,
+        block: u32,
+        len: usize,
+    ) -> Result<[u32; 4], Error> {
+        self.prepare_data(block, len);
+        self.start(index, arg, response, CMD_DATA | CMD_WRITE)?;
+        Ok(self.response())
+    }
+
+    /// Puts as much of `data` into the FIFO as it has room for now, a word
+    /// at a time; returns the bytes it took.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Data`] if the transfer failed.
+    pub fn push(&mut self, data: &[u8]) -> Result<usize, Error> {
+        self.data_error()?;
+        let mut taken = 0;
+        for chunk in data.chunks(4) {
+            if mmio::read(self.base + STATUS) & STATUS_FIFO_FULL != 0 {
+                break;
+            }
+            let mut word = [0; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            mmio::write(self.base + FIFO, u32::from_le_bytes(word));
+            taken += chunk.len();
+        }
+        Ok(taken)
+    }
+
+    /// Whether a started write's data is over: all of it sent, and the
+    /// card's CRC status back.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Data`] if the transfer failed.
+    pub fn write_over(&mut self) -> Result<bool, Error> {
+        let status = self.data_error()?;
+        if status & INT_DATA_OVER != 0 {
+            mmio::write(self.base + RINTSTS, 0xFFFF_FFFF);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Whether the card holds data line 0 low: busy programming.
+    #[must_use]
+    pub fn card_busy(&self) -> bool {
+        mmio::read(self.base + STATUS) & STATUS_CARD_BUSY != 0
+    }
+
+    /// Sends command `index` with `arg`, then reads `buf.len()` bytes in
+    /// blocks of `block` bytes: [`data_command`](Self::data_command) with
+    /// an R1 response.
+    ///
+    /// # Errors
+    ///
+    /// As [`data_command`](Self::data_command).
     pub fn read(
         &mut self,
         index: u8,
@@ -261,28 +383,15 @@ impl Mmc {
         block: u32,
         buf: &mut [u8],
     ) -> Result<[u32; 4], Error> {
-        self.prepare_data(block, buf.len());
-        self.start(index, arg, Response::Short, CMD_DATA)?;
-        let resp = self.response();
-        for word in buf.as_chunks_mut::<4>().0 {
-            self.wait_fifo(STATUS_FIFO_EMPTY)?;
-            *word = mmio::read(self.base + FIFO).to_le_bytes();
-        }
-        self.finish_data()?;
-        Ok(resp)
+        self.data_command(index, arg, Response::Short, Data::Read(buf), block)
     }
 
     /// Sends command `index` with `arg`, then writes `buf` in blocks of
-    /// `block` bytes through the FIFO and waits until the card is no longer
-    /// busy; returns the response as [`command`](Self::command) does.
+    /// `block` bytes and waits until the card is no longer busy.
     ///
     /// # Errors
     ///
-    /// As [`read`](Self::read).
-    ///
-    /// # Panics
-    ///
-    /// As [`read`](Self::read).
+    /// As [`data_command`](Self::data_command).
     pub fn write(
         &mut self,
         index: u8,
@@ -290,21 +399,30 @@ impl Mmc {
         block: u32,
         buf: &[u8],
     ) -> Result<[u32; 4], Error> {
-        self.prepare_data(block, buf.len());
-        self.start(index, arg, Response::Short, CMD_DATA | CMD_WRITE)?;
-        let resp = self.response();
-        for word in buf.as_chunks::<4>().0 {
-            self.wait_fifo(STATUS_FIFO_FULL)?;
-            mmio::write(self.base + FIFO, u32::from_le_bytes(*word));
-        }
-        self.finish_data()?;
+        let resp = self.data_command(index, arg, Response::Short, Data::Write(buf), block)?;
+        self.wait_not_busy()?;
+        Ok(resp)
+    }
+
+    /// Waits while the card holds data line 0 low.
+    fn wait_not_busy(&mut self) -> Result<(), Error> {
         let start = timer::now_us();
-        while mmio::read(self.base + STATUS) & STATUS_CARD_BUSY != 0 {
-            if timer::now_us() - start > COMMAND_TIMEOUT_US {
+        while self.card_busy() {
+            if timer::now_us() - start > BUSY_TIMEOUT_US {
                 return Err(Error::Hung);
             }
         }
-        Ok(resp)
+        Ok(())
+    }
+
+    /// The raw interrupt status, or [`Error::Data`] if it reports a data
+    /// error.
+    fn data_error(&mut self) -> Result<u32, Error> {
+        let status = mmio::read(self.base + RINTSTS);
+        if status & INT_DATA_ERRORS != 0 {
+            return Err(self.abort(Error::Data(status)));
+        }
+        Ok(status)
     }
 
     fn prepare_data(&mut self, block: u32, len: usize) {
@@ -323,7 +441,7 @@ impl Mmc {
         let mut cmd = CMD_START | CMD_WAIT_PREVIOUS | extra | u32::from(index & 0x3F);
         cmd |= match response {
             Response::None => 0,
-            Response::Short => CMD_RESPONSE | CMD_CHECK_CRC,
+            Response::Short | Response::ShortBusy => CMD_RESPONSE | CMD_CHECK_CRC,
             Response::ShortNoCrc => CMD_RESPONSE,
             Response::Long => CMD_RESPONSE | CMD_LONG_RESPONSE | CMD_CHECK_CRC,
         };
@@ -402,5 +520,87 @@ impl Mmc {
         mmio::write(self.base + RINTSTS, 0xFFFF_FFFF);
         mmio::modify(self.base + GCTRL, 0, 1 << 1); // FIFO reset
         error
+    }
+}
+
+/// The controller half of an SD memory card driver, for the `sd-card`
+/// crate: `sd_card::Card::new(Mmc::card_slot())`.
+impl sd_card::Bus for Mmc {
+    type Error = Error;
+
+    fn timed_out(error: &Error) -> bool {
+        *error == Error::Timeout
+    }
+
+    fn first_command(&mut self, index: u8, arg: u32) -> Result<[u32; 4], Error> {
+        self.init_pending = true;
+        self.command(index, arg, Response::None)
+    }
+
+    fn command(&mut self, index: u8, arg: u32, response: Response) -> Result<[u32; 4], Error> {
+        Mmc::command(self, index, arg, response)
+    }
+
+    fn data_command(
+        &mut self,
+        index: u8,
+        arg: u32,
+        response: Response,
+        data: Data<'_>,
+        block_size: u16,
+    ) -> Result<[u32; 4], Error> {
+        Mmc::data_command(self, index, arg, response, data, u32::from(block_size))
+    }
+
+    fn start_write(
+        &mut self,
+        index: u8,
+        arg: u32,
+        len: usize,
+        block_size: u16,
+    ) -> Result<[u32; 4], Error> {
+        Mmc::start_write(
+            self,
+            index,
+            arg,
+            Response::Short,
+            u32::from(block_size),
+            len,
+        )
+    }
+
+    fn push(&mut self, data: &[u8]) -> Result<usize, Error> {
+        Mmc::push(self, data)
+    }
+
+    fn write_over(&mut self) -> Result<bool, Error> {
+        Mmc::write_over(self)
+    }
+
+    fn card_busy(&mut self) -> bool {
+        Mmc::card_busy(self)
+    }
+
+    /// From the 24 MHz oscillator up to 12 MHz, above that from
+    /// `PLL_PERI0(2X)` if it runs: 25 and 50 MHz come out exactly.
+    fn set_clock(&mut self, hz: u32) -> Result<u32, Error> {
+        let source = if hz > ccu::MmcSource::Osc24M.hz() / 2 && ccu::pll_peri0_ready() {
+            ccu::MmcSource::PllPeri0x2
+        } else {
+            ccu::MmcSource::Osc24M
+        };
+        Mmc::set_clock(self, source, hz)
+    }
+
+    fn set_bus_width_4(&mut self, four: bool) {
+        self.set_width(if four { Width::Four } else { Width::One });
+    }
+
+    fn now_us(&self) -> u64 {
+        timer::now_us()
+    }
+
+    fn delay_us(&mut self, us: u64) {
+        timer::delay_us(us);
     }
 }
