@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 # The slot format, boot log and their code, shared with other boards.
-ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "a7f5a072870459a47205298665aaee9de3699038" }
+ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "05a4060fc50ed95b1e5cdfdb885a2e068f39d1d3" }
 
 [features]
 # Building slot images, for the PC tool (sunxi-run).
