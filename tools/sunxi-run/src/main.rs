@@ -342,7 +342,7 @@ fn slot_image(program: &Program, data: &[(u32, String)]) -> Result<Vec<u8>> {
         })
         .collect::<Result<Vec<_>>>()?;
     let files: Vec<_> = files.iter().map(|(a, b)| (*a, b.as_slice())).collect();
-    sunxi_flash::slot::build(program.base, &program.image, &files)
+    sunxi_flash::slot::build(&sunxi_flash::LAYOUT, program.base, &program.image, &files)
         .map_err(|e| format!("the slot: {e:?} (at most 6 MiB, in DRAM below 0x7f000000)"))
 }
 
@@ -356,7 +356,7 @@ fn flash_image(
     let spl_path = env::var("SUNXI_SPL").map_err(|_| "--image needs SUNXI_SPL, U-Boot's SPL")?;
     let spl = std::fs::read(&spl_path).map_err(|e| format!("{spl_path}: {e}"))?;
     let selector_offset = sunxi_flash::SELECTOR as usize;
-    let slot_offset = sunxi_flash::Slot::A.offset() as usize;
+    let slot_offset = sunxi_flash::LAYOUT.offset(sunxi_flash::Slot::A) as usize;
     if spl.get(4..12) != Some(b"eGON.BT0") || spl.len() > selector_offset {
         return Err(format!(
             "{spl_path}: not a U-Boot SPL with an eGON.BT0 header"

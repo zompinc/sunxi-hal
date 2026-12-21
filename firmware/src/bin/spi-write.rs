@@ -16,12 +16,7 @@
 
 use core::fmt::Write;
 use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
-use sunxi_hal::{
-    flash_boot::{self, BootLog},
-    memlog::MemLog,
-    spi_nor::SECTOR,
-    timer, watchdog,
-};
+use sunxi_hal::{flash_boot, memlog::MemLog, spi_nor::SECTOR, timer, watchdog};
 
 sunxi_hal::entry!(main);
 
@@ -85,7 +80,7 @@ fn main() -> ! {
         }
         written += 1;
     }
-    if let Err(e) = BootLog::open(&mut flash).and_then(|mut boot| boot.reset()) {
+    if let Err(e) = flash_boot::boot_log(&mut flash).and_then(|mut boot| boot.reset()) {
         halt(
             &mut log,
             format_args!("SPI WRITE FAILED: clearing the boot log: {e:?}"),

@@ -56,7 +56,7 @@ It would take over from the memory console once it exists, with no reset for a r
 
 ## Over the air (slots work, transfer planned)
 
-A shipped dongle has no PC attached, so it boots from its SPI flash and updates itself. The layout and formats are in `crates/sunxi-flash`, and the README shows how to build and write images.
+A shipped dongle has no PC attached, so it boots from its SPI flash and updates itself. The layout is in `crates/sunxi-flash`, the formats in [ab-boot](https://github.com/zompinc/ab-boot), and the README shows how to build and write images.
 
 1. **Layout.** The flash holds U-Boot's SPL, boot-select, two slots (A and B) each with a program and its files, and a boot log recording which slot is confirmed and which, if any, is on trial.
 1. **Download.** A new slot image arrives (over Wi-Fi, most likely through the phone app: not written yet), goes to the slot not running (`flash_boot::SlotWriter`), and its SHA-256 is checked before anything else changes. A signature check is still to come.
