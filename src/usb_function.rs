@@ -205,6 +205,13 @@ impl Controller {
         notice
     }
 
+    /// The frame number of the last start-of-frame from the host, 0 to
+    /// 2047: it counts milliseconds of bus time, at high speed too.
+    #[must_use]
+    pub fn frame(&self) -> u16 {
+        r16(FRAME) & 0x7FF
+    }
+
     /// Takes the device off the bus and frees USB0 for another driver.
     pub fn stop(self) {
         stop();

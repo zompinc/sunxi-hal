@@ -32,6 +32,9 @@ pub(crate) const INTRTXE: usize = BASE + 0x48;
 pub(crate) const INTRRXE: usize = BASE + 0x4A;
 pub(crate) const INTRUSB: usize = BASE + 0x4C;
 pub(crate) const INTRUSBE: usize = BASE + 0x50;
+/// The last SOF's frame number, bits 10:0.
+#[cfg(feature = "usb-function")]
+pub(crate) const FRAME: usize = BASE + 0x54;
 // Indexed registers (section 2.3).
 pub(crate) const TXMAXP: usize = BASE + 0x80;
 pub(crate) const CSR0L: usize = BASE + 0x82;

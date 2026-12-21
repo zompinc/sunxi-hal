@@ -165,11 +165,24 @@ fn main() -> ! {
     let mut speed = Speed::Full;
     let mut packet = [0u8; 1024];
     let mut phase = 0usize;
+    let mut phase_ms = 0u32;
     let (mut played, mut bytes, mut sent, mut feedbacks) = (0u32, 0usize, 0u32, 0u32);
     // The loudest sample played this second.
     let mut peak = 0u16;
-    let mut next_report = timer::now_us() + 1_000_000;
+    // Bus frames (milliseconds of the host's clock) since the report, and
+    // the longest pass of the loop outside the report.
+    let mut frame = usb.frame();
+    let mut frames = 0u32;
+    let mut longest = 0u64;
+    let mut last = timer::now_us();
+    let mut next_report = timer::now_us() + REPORT_US;
     loop {
+        let start = timer::now_us();
+        longest = longest.max(start - last);
+        last = start;
+        let now = usb.frame();
+        frames += u32::from(now.wrapping_sub(frame) & 0x7FF);
+        frame = now;
         let notice = usb.poll(&mut device);
         if notice.reset {
             writeln!(uart, "bus reset").ok();
@@ -209,7 +222,8 @@ fn main() -> ! {
         while device.headset.microphone_open() && usb.iso_space(MICROPHONE_IN) > 0 {
             // Half a second on, half off: Windows' noise suppression
             // takes a steady tone out.
-            let on = (sent / 500) % 2 == 0;
+            let on = phase_ms < 500;
+            phase_ms = (phase_ms + 1) % 1000;
             let samples = &mut packet[..2 * SAMPLES_PER_PACKET];
             for sample in samples.as_chunks_mut::<2>().0 {
                 let value = if on { triangle(phase) } else { 0 };
@@ -225,18 +239,25 @@ fn main() -> ! {
             device.mtp.poll(&mut usb, &IDENTITY, &mut store);
         }
         if timer::now_us() >= next_report {
-            next_report += 1_000_000;
+            next_report += REPORT_US;
             writeln!(
                 uart,
-                "played {played} packets ({bytes} bytes, peak {peak}), sent {sent}, feedback {feedbacks}"
+                "{frames} frames: played {played} ({bytes} bytes, peak {peak}), sent {sent}, feedback {feedbacks}, longest loop {longest} us"
             )
             .ok();
-            (played, bytes, sent, feedbacks, peak) = (0, 0, 0, 0, 0);
+            (played, bytes, sent, feedbacks, peak, frames) = (0, 0, 0, 0, 0, 0);
+            // The report itself is not the loop's.
+            last = timer::now_us();
+            longest = 0;
         }
         uart.poll_reset_request();
         watchdog::feed();
     }
 }
+
+/// How often the console reports: a line takes about 8 ms at 115200
+/// baud, longer than the isochronous FIFOs hold.
+const REPORT_US: u64 = 10_000_000;
 
 const IDENTITY: Identity<'static> = Identity {
     manufacturer: "Zomp",
