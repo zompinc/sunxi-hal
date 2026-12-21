@@ -10,11 +10,13 @@ publish = false
 
 [dependencies]
 # The slot format, boot log and their code, shared with other boards.
-ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "3967391d34f13738f1e95c1ed2ab870538ad0a33" }
+ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "490cd964a39e295dbf5c6426350e2b2cf8a379fe" }
 
 [features]
 # Building slot images, for the PC tool (sunxi-run).
 alloc = ["ab-boot/alloc"]
+# Signing updates, for the PC tool (sunxi-run --update).
+update = ["alloc", "ab-boot/std"]
 
 [lints.rust]
 unsafe_code = "forbid"

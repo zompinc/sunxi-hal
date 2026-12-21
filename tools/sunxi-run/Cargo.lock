@@ -5,11 +5,13 @@ version = 4
 [[package]]
 name = "ab-boot"
 version = "0.1.0"
-source = "git+https://github.com/zompinc/ab-boot?rev=3967391d34f13738f1e95c1ed2ab870538ad0a33#3967391d34f13738f1e95c1ed2ab870538ad0a33"
+source = "git+https://github.com/zompinc/ab-boot?rev=490cd964a39e295dbf5c6426350e2b2cf8a379fe#490cd964a39e295dbf5c6426350e2b2cf8a379fe"
 dependencies = [
  "ed25519-dalek",
  "embedded-storage",
+ "object",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -160,6 +162,7 @@ dependencies = [
  "fiat-crypto",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -208,6 +211,7 @@ dependencies = [
  "ed25519",
  "sha2",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -1018,6 +1022,12 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zmij"
