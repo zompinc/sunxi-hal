@@ -2,9 +2,8 @@
 //! recorder's headset, driven as a USB Audio 2.0 host through `usb-host`'s
 //! EHCI driver and its `uac` module.
 //!
-//! The program enumerates the device and reads its audio streams from the
-//! configuration. It sets each stream's clock to 48 kHz, unmutes it, opens
-//! its isochronous endpoint and selects its alternate setting. For 40 s it
+//! The program enumerates the device and opens both its streams at 48 kHz
+//! with `uac::Earphones`. For 40 s it
 //! then plays a 1 kHz tone at -30 dBFS into the earpiece and reads the
 //! microphone. Every 5 s it prints the packets each way, the intervals
 //! missed and the packets queued each way, and the microphone's peak, RMS
@@ -24,9 +23,8 @@ use core::fmt::Write;
 use sunxi_hal::{mmu, timer, watchdog};
 use sunxi_hal_firmware::usb_host_test::{self as test, Report};
 use usb_host::ehci::RootReset;
-use usb_host::host::{Data, Endpoint, Error, Host, Target};
-use usb_host::uac::{self, Headset, Stream};
-use usb_host::usb::{CONFIGURATION, Configuration, Setup};
+use usb_host::host::{Error, Host};
+use usb_host::uac::{Earphones, Stream};
 
 sunxi_hal::entry!(main);
 
@@ -85,139 +83,58 @@ fn main() -> ! {
         RootReset::Ready(speed) => speed,
         other => report.fail(format_args!("reset_root_port(0): {other:?}")),
     };
-    let (target, _) = test::enumerate(&mut report, &mut hc, speed);
-    let headset = match configure(&mut report, &mut hc, &target) {
-        Ok(headset) => headset,
-        Err(error) => report.fail(format_args!("configuration: {error:?}")),
+    let target = test::open(&mut report, &mut hc, speed);
+    let mut earphones = match Earphones::enumerate(&mut hc, target, test::ADDRESS) {
+        Ok(earphones) => earphones,
+        Err(error) => report.fail(format_args!("enumerate: {error:?}")),
     };
-    if let Err(error) = stream(&mut report, &mut hc, &target, &headset) {
+    writeln!(
+        report,
+        "{speed:?} earphones at address {}",
+        earphones.target().address
+    )
+    .ok();
+    describe(&mut report, "microphone", &earphones.microphone);
+    describe(&mut report, "earpiece", &earphones.earpiece);
+    let (mic, ear) = match earphones.open(&mut hc, RATE) {
+        Ok(isos) => isos,
+        Err(error) => report.fail(format_args!("open: {error:?}")),
+    };
+    writeln!(report, "streaming").ok();
+    let result = stream(&mut report, &mut hc, &earphones.earpiece, mic, ear);
+    earphones.release(&mut hc);
+    if let Err(error) = result {
         report.fail(format_args!("streaming: {error:?}"));
     }
     report.pass();
 }
 
-/// Reads the configuration, says what audio it has, and selects it.
-fn configure<H: Host>(report: &mut Report, hc: &mut H, target: &Target) -> Result<Headset, Error> {
-    let mut config = [0u8; 1024];
-    let got = hc.control(
-        target,
-        &Setup::get_descriptor(CONFIGURATION, 0, 0, 9),
-        Data::In(&mut config[..9]),
-    )?;
-    let total = Configuration::total_length(&config[..got])
-        .map_or(9, usize::from)
-        .min(config.len());
-    let got = hc.control(
-        target,
-        &Setup::get_descriptor(CONFIGURATION, 0, 0, u16::try_from(total).unwrap_or(9)),
-        Data::In(&mut config[..total]),
-    )?;
-    let value = Configuration::parse(&config[..got]).map_or(1, |c| c.value);
-    let Some(headset) = Headset::parse(&config[..got]) else {
-        report.fail(format_args!("no audio streams"));
-    };
-    for (name, stream) in [
-        ("microphone", headset.microphone),
-        ("earpiece", headset.earpiece),
-    ] {
-        if let Some(s) = stream {
-            writeln!(
-                report,
-                "{name}: interface {} alt {}, endpoint {:#04x} of {} bytes every {}, \
-                 {} channels of {} bits, clock {}, unit {:?}",
-                s.interface,
-                s.alternate,
-                s.endpoint,
-                s.max_packet,
-                s.interval,
-                s.channels,
-                s.bits,
-                s.clock,
-                s.feature_unit
-            )
-            .ok();
-        }
-    }
-    hc.control(target, &Setup::set_configuration(value), Data::None)?;
-    Ok(headset)
-}
-
-/// Sets a stream's clock to [`RATE`] and unmutes it; says what the clock
-/// reads back.
-fn prepare<H: Host>(
-    report: &mut Report,
-    hc: &mut H,
-    target: &Target,
-    control: u8,
-    stream: &Stream,
-) -> Result<(), Error> {
-    hc.control(
-        target,
-        &setup(uac::set_sample_rate(control, stream.clock), 4),
-        Data::Out(&RATE.to_le_bytes()),
-    )?;
-    let mut rate = [0u8; 4];
-    hc.control(
-        target,
-        &setup(uac::get_sample_rate(control, stream.clock), 4),
-        Data::In(&mut rate),
-    )?;
+fn describe(report: &mut Report, name: &str, s: &Stream) {
     writeln!(
         report,
-        "clock {} at {} Hz",
-        stream.clock,
-        u32::from_le_bytes(rate)
+        "{name}: interface {} alt {}, endpoint {:#04x} of {} bytes every {}, \
+         {} channels of {} bits, clock {}, unit {:?}",
+        s.interface,
+        s.alternate,
+        s.endpoint,
+        s.max_packet,
+        s.interval,
+        s.channels,
+        s.bits,
+        s.clock,
+        s.feature_unit
     )
     .ok();
-    if let Some(unit) = stream.feature_unit {
-        hc.control(
-            target,
-            &setup(uac::set_mute(control, unit), 1),
-            Data::Out(&[0]),
-        )?;
-    }
-    Ok(())
 }
 
-/// Selects a stream's alternate setting: 0 stops it.
-fn select<H: Host>(
-    hc: &mut H,
-    target: &Target,
-    stream: &Stream,
-    alternate: u8,
-) -> Result<usize, Error> {
-    hc.control(
-        target,
-        &setup(uac::set_interface(stream.interface, alternate), 0),
-        Data::None,
-    )
-}
-
-fn endpoint(stream: &Stream) -> Endpoint {
-    Endpoint {
-        number: stream.endpoint & 0x0F,
-        max_packet: stream.max_packet,
-        interval: stream.interval,
-    }
-}
-
+/// Plays the tone into `ear` and reads `mic` for [`RUN_US`].
 fn stream<H: Host>(
     report: &mut Report,
     hc: &mut H,
-    target: &Target,
-    headset: &Headset,
+    earpiece: &Stream,
+    mic: usize,
+    ear: usize,
 ) -> Result<(), Error> {
-    let (Some(microphone), Some(earpiece)) = (headset.microphone, headset.earpiece) else {
-        report.fail(format_args!("not a headset: it needs both ways"));
-    };
-    prepare(report, hc, target, headset.control, &microphone)?;
-    prepare(report, hc, target, headset.control, &earpiece)?;
-    let mic = hc.open_iso(target, &endpoint(&microphone), true)?;
-    let ear = hc.open_iso(target, &endpoint(&earpiece), false)?;
-    select(hc, target, &microphone, microphone.alternate)?;
-    select(hc, target, &earpiece, earpiece.alternate)?;
-    writeln!(report, "streaming").ok();
-
     let frames = earpiece.frames_per_interval(RATE) as usize;
     let frame_bytes = earpiece.frame_bytes();
     let channels = usize::from(earpiece.channels);
@@ -275,22 +192,8 @@ fn stream<H: Host>(
             level = Level::default();
         }
     }
-    select(hc, target, &microphone, 0).ok();
-    select(hc, target, &earpiece, 0).ok();
-    hc.close_iso(mic);
-    hc.close_iso(ear);
     writeln!(report, "said {said}, heard {heard}").ok();
     result
-}
-
-fn setup(r: uac::Request, length: u16) -> Setup {
-    Setup {
-        request_type: r.request_type,
-        request: r.request,
-        value: r.value,
-        index: r.index,
-        length,
-    }
 }
 
 #[panic_handler]
