@@ -23,9 +23,9 @@ const USR: usize = 0x7C;
 const LCR_DLAB: u32 = 1 << 7;
 const LCR_8N1: u32 = 0b11;
 const LSR_DATA_READY: u32 = 1 << 0;
-const LSR_THR_EMPTY: u32 = 1 << 5;
 const LSR_TX_IDLE: u32 = 1 << 6;
 const USR_BUSY: u32 = 1 << 0;
+const USR_TX_NOT_FULL: u32 = 1 << 1;
 
 /// UART0, the console, polled.
 pub struct Uart0 {
@@ -73,8 +73,18 @@ impl Uart0 {
 
     /// Sends one byte, waiting for room in the transmit FIFO.
     pub fn write_byte(&mut self, byte: u8) {
-        while mmio::read(self.base + LSR) & LSR_THR_EMPTY == 0 {}
+        while !self.try_write_byte(byte) {}
+    }
+
+    /// Sends one byte if the transmit FIFO has room, without waiting:
+    /// `false` when it is full. A program with time-critical work drains its
+    /// console a byte at a time between that work.
+    pub fn try_write_byte(&mut self, byte: u8) -> bool {
+        if mmio::read(self.base + USR) & USR_TX_NOT_FULL == 0 {
+            return false;
+        }
         mmio::write(self.base + RBR_THR_DLL, u32::from(byte));
+        true
     }
 
     /// Returns a received byte, if one is waiting.
