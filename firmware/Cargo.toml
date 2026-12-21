@@ -33,9 +33,9 @@ embedded-storage = "0.3"
 sha2            = { version = "0.11", default-features = false }
 # usb-headset: chapter 9, and the UAC2 headset and MTP the call recorder carries,
 # on the polled USB0 controller. Same rev as sunxi-hal's usb-function.
-usb-function    = { git = "https://github.com/zompinc/usb-drivers", rev = "c6de56bb72dc075990704f7adbcc78dd27921780" }
-usb-audio       = { git = "https://github.com/zompinc/usb-drivers", rev = "c6de56bb72dc075990704f7adbcc78dd27921780" }
-usb-mtp         = { git = "https://github.com/zompinc/usb-drivers", rev = "c6de56bb72dc075990704f7adbcc78dd27921780" }
+usb-function    = { git = "https://github.com/zompinc/usb-drivers", rev = "1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83" }
+usb-audio       = { git = "https://github.com/zompinc/usb-drivers", rev = "1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83" }
+usb-mtp         = { git = "https://github.com/zompinc/usb-drivers", rev = "1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83" }
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so
