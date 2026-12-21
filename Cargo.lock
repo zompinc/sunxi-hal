@@ -1294,7 +1294,7 @@ dependencies = [
 [[package]]
 name = "usb-audio"
 version = "0.1.0"
-source = "git+https://github.com/zompinc/usb-drivers?rev=4a27b4786611080954ced5c0f5e0334100157bb8#4a27b4786611080954ced5c0f5e0334100157bb8"
+source = "git+https://github.com/zompinc/usb-drivers?rev=25af3b9566129abc208a19d698313fdaa96707dd#25af3b9566129abc208a19d698313fdaa96707dd"
 dependencies = [
  "usb-function",
 ]
@@ -1302,17 +1302,17 @@ dependencies = [
 [[package]]
 name = "usb-function"
 version = "0.1.2"
-source = "git+https://github.com/zompinc/usb-drivers?rev=4a27b4786611080954ced5c0f5e0334100157bb8#4a27b4786611080954ced5c0f5e0334100157bb8"
+source = "git+https://github.com/zompinc/usb-drivers?rev=25af3b9566129abc208a19d698313fdaa96707dd#25af3b9566129abc208a19d698313fdaa96707dd"
 
 [[package]]
 name = "usb-host"
 version = "0.1.0"
-source = "git+https://github.com/zompinc/usb-drivers?rev=4a27b4786611080954ced5c0f5e0334100157bb8#4a27b4786611080954ced5c0f5e0334100157bb8"
+source = "git+https://github.com/zompinc/usb-drivers?rev=25af3b9566129abc208a19d698313fdaa96707dd#25af3b9566129abc208a19d698313fdaa96707dd"
 
 [[package]]
 name = "usb-mtp"
 version = "0.1.0"
-source = "git+https://github.com/zompinc/usb-drivers?rev=4a27b4786611080954ced5c0f5e0334100157bb8#4a27b4786611080954ced5c0f5e0334100157bb8"
+source = "git+https://github.com/zompinc/usb-drivers?rev=25af3b9566129abc208a19d698313fdaa96707dd#25af3b9566129abc208a19d698313fdaa96707dd"
 dependencies = [
  "usb-function",
 ]
