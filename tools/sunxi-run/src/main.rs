@@ -165,6 +165,14 @@ fn parse_args() -> Result<Args> {
     if image.is_some() != selector.is_some() {
         return Err("--image and --selector go together".into());
     }
+    if [&image, &slot, &update]
+        .iter()
+        .filter(|o| o.is_some())
+        .count()
+        > 1
+    {
+        return Err("--image, --slot and --update each write a file: give one".into());
+    }
     if !read.is_empty() && until.is_empty() {
         return Err("--read needs --until, to know when the memory is ready".into());
     }
@@ -197,6 +205,9 @@ struct Program {
     entry: u32,
     /// Where its memory console is, if it has one.
     log: Option<u32>,
+    /// The ELF file as read, so `--update` signs the version of the same
+    /// bytes the image came from.
+    elf: Vec<u8>,
 }
 
 /// The memory console's header, as `sunxi_hal::memlog` lays it out.
@@ -243,11 +254,14 @@ fn load_elf(path: &str) -> Result<Program> {
         .map(|s| u32::try_from(s.address()).map_err(too_big))
         .transpose()?;
     // The ranges are below 4 GiB, so these fit.
+    let base = u32::try_from(base).map_err(too_big)?;
+    let entry = u32::try_from(file.entry()).map_err(too_big)?;
     Ok(Program {
-        base: u32::try_from(base).map_err(too_big)?,
+        base,
         image,
-        entry: u32::try_from(file.entry()).map_err(too_big)?,
+        entry,
         log,
+        elf: data,
     })
 }
 
@@ -361,10 +375,12 @@ fn write_update(elf: &str, program: &Program, data: &[(u32, String)], path: &str
     use sunxi_flash::update::host;
     let slot = slot_image(program, data)?;
     let key = host::signing_key_from_env().map_err(|e| e.to_string())?;
-    let bytes = std::fs::read(elf).map_err(|e| format!("{elf}: {e}"))?;
     let (update, product) =
-        host::sign_program(&bytes, &slot, &key).map_err(|e| format!("{elf}: {e}"))?;
-    std::fs::write(path, &update).map_err(|e| format!("{path}: {e}"))?;
+        host::sign_program(&program.elf, &slot, &key).map_err(|e| format!("{elf}: {e}"))?;
+    // Written whole or not at all, so a failure never leaves part of one.
+    let part = format!("{path}.part");
+    std::fs::write(&part, &update).map_err(|e| format!("{part}: {e}"))?;
+    std::fs::rename(&part, path).map_err(|e| format!("{path}: {e}"))?;
     eprintln!("sunxi-run: wrote {path}: {product}, {} bytes", update.len());
     Ok(())
 }
