@@ -5,3 +5,4 @@
 #![no_std]
 
 pub mod net_test;
+pub mod usb_host_test;

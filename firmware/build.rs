@@ -21,6 +21,7 @@ const DRAM_PROGRAMS: &[&str] = &[
     "slot-write",
     "sd-card",
     "usb-host-check",
+    "usb-earphones",
     "usb-headset",
 ];
 
