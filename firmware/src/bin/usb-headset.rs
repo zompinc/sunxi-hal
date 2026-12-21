@@ -166,6 +166,8 @@ fn main() -> ! {
     let mut packet = [0u8; 1024];
     let mut phase = 0usize;
     let (mut played, mut bytes, mut sent, mut feedbacks) = (0u32, 0usize, 0u32, 0u32);
+    // The loudest sample played this second.
+    let mut peak = 0u16;
     let mut next_report = timer::now_us() + 1_000_000;
     loop {
         let notice = usb.poll(&mut device);
@@ -192,6 +194,9 @@ fn main() -> ! {
         while let Some(len) = done(usb.iso_read(SPEAKER_OUT, &mut packet)) {
             played += 1;
             bytes += len;
+            for sample in packet[..len].as_chunks::<2>().0 {
+                peak = peak.max(i16::from_le_bytes(*sample).unsigned_abs());
+            }
         }
         // The rate the PC follows: nominal, as nothing consumes the audio.
         if device.headset.speaker_open() && usb.iso_space(FEEDBACK_IN) > 0 {
@@ -202,9 +207,13 @@ fn main() -> ! {
         }
         // The microphone: a millisecond of a 1 kHz triangle per packet.
         while device.headset.microphone_open() && usb.iso_space(MICROPHONE_IN) > 0 {
+            // Half a second on, half off: Windows' noise suppression
+            // takes a steady tone out.
+            let on = (sent / 500) % 2 == 0;
             let samples = &mut packet[..2 * SAMPLES_PER_PACKET];
             for sample in samples.as_chunks_mut::<2>().0 {
-                sample.copy_from_slice(&triangle(phase).to_le_bytes());
+                let value = if on { triangle(phase) } else { 0 };
+                sample.copy_from_slice(&value.to_le_bytes());
                 phase = (phase + 1) % SAMPLES_PER_PACKET;
             }
             if !done(usb.iso_write(MICROPHONE_IN, samples)) {
@@ -219,10 +228,10 @@ fn main() -> ! {
             next_report += 1_000_000;
             writeln!(
                 uart,
-                "played {played} packets ({bytes} bytes), sent {sent}, feedback {feedbacks}"
+                "played {played} packets ({bytes} bytes, peak {peak}), sent {sent}, feedback {feedbacks}"
             )
             .ok();
-            (played, bytes, sent, feedbacks) = (0, 0, 0, 0);
+            (played, bytes, sent, feedbacks, peak) = (0, 0, 0, 0, 0);
         }
         uart.poll_reset_request();
         watchdog::feed();
