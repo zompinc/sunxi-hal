@@ -44,9 +44,9 @@ embassy-usb-driver       = { version = "0.3.0", optional = true }
 # The `usb-function` feature: the poll-loop device side the other boards'
 # controllers carry (chapter 9, the `Function` and `Endpoints` traits),
 # so their classes (usb-audio, usb-mtp) run on USB0 too.
-usb-function             = { git = "https://github.com/zompinc/usb-drivers", rev = "ee4fd0787bd996cd720b441ed0e84b204a200c43", optional = true }
+usb-function             = { git = "https://github.com/zompinc/usb-drivers", rev = "4a27b4786611080954ced5c0f5e0334100157bb8", optional = true }
 # usb_host's traits for usb-host's EHCI and OHCI drivers.
-usb-host                 = { git = "https://github.com/zompinc/usb-drivers", rev = "ee4fd0787bd996cd720b441ed0e84b204a200c43", default-features = false, features = ["ehci", "ohci"], optional = true }
+usb-host                 = { git = "https://github.com/zompinc/usb-drivers", rev = "4a27b4786611080954ced5c0f5e0334100157bb8", default-features = false, features = ["ehci", "ohci"], optional = true }
 embassy-sync             = { version = "0.8.0", optional = true }
 embassy-time             = { version = "0.5.1", optional = true }
 # The `net` feature: the UWE5622's Wi-Fi as an embassy-net device, through

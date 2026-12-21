@@ -18,7 +18,7 @@ const WAIT_US: u64 = 20_000_000;
 /// The wait after a connection before its reset, as USB 2.0 asks.
 const DEBOUNCE_US: u64 = 100_000;
 /// The address the device gets.
-const ADDRESS: u8 = 1;
+pub const ADDRESS: u8 = 1;
 
 /// A program's lines on the memory console. Its last line is `<name> OK`
 /// or `<name> FAILED: <why>`, which `sunxi-run --until <name>` waits for.
@@ -100,6 +100,21 @@ pub fn wait_for_device(report: &mut Report, host: &impl Host) {
     timer::delay_us(DEBOUNCE_US);
 }
 
+/// The device just reset on root port 0, in the default state: its target
+/// before it has an address.
+pub fn open(report: &mut Report, host: &mut impl Host, speed: Speed) -> Target {
+    let place = Place {
+        root_port: 0,
+        route: 0,
+        speed,
+        translator: None,
+    };
+    match host.open(&place) {
+        Ok(target) => target,
+        Err(error) => report.fail(format_args!("open: {error:?}")),
+    }
+}
+
 /// Gives the device just reset on root port 0 an address and reads its
 /// device descriptor.
 pub fn enumerate(
@@ -107,16 +122,7 @@ pub fn enumerate(
     host: &mut impl Host,
     speed: Speed,
 ) -> (Target, DeviceDescriptor) {
-    let place = Place {
-        root_port: 0,
-        route: 0,
-        speed,
-        translator: None,
-    };
-    let mut target = match host.open(&place) {
-        Ok(target) => target,
-        Err(error) => report.fail(format_args!("open: {error:?}")),
-    };
+    let mut target = open(report, host, speed);
     // The first 8 bytes give the control endpoint's packet size.
     let mut bytes = [0u8; 18];
     let setup = Setup::get_descriptor(DEVICE, 0, 0, 8);
