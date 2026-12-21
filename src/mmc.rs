@@ -89,6 +89,13 @@ const SAMP_DL_SOFTWARE: u32 = 1 << 7;
 
 /// How long a command may take before [`Error::Hung`].
 const COMMAND_TIMEOUT_US: u64 = 100_000;
+/// How long a card may take over a block it reads (SD Physical Layer
+/// Specification 4.6.2.1: 100 ms) before [`Error::Hung`].
+const READ_TIMEOUT_US: u64 = 100_000;
+/// How long a card may take over a block it writes before [`Error::Hung`]:
+/// 4.6.2.2 allows an SDXC card 500 ms, and a fresh 58 GB card needed more
+/// than 100 ms while it was formatted.
+const WRITE_TIMEOUT_US: u64 = 500_000;
 /// How long a card may stay busy after a [`Response::ShortBusy`] command
 /// (CMD7, CMD12) or a write before [`Error::Hung`].
 const BUSY_TIMEOUT_US: u64 = 1_000_000;
@@ -283,19 +290,19 @@ impl Mmc {
                 self.start(index, arg, response, CMD_DATA)?;
                 let resp = self.response();
                 for word in buf.as_chunks_mut::<4>().0 {
-                    self.wait_fifo(STATUS_FIFO_EMPTY)?;
+                    self.wait_fifo(STATUS_FIFO_EMPTY, READ_TIMEOUT_US)?;
                     *word = mmio::read(self.base + FIFO).to_le_bytes();
                 }
-                self.finish_data()?;
+                self.finish_data(READ_TIMEOUT_US)?;
                 Ok(resp)
             }
             Data::Write(buf) => {
                 let resp = self.start_write(index, arg, response, block, buf.len())?;
                 for word in buf.as_chunks::<4>().0 {
-                    self.wait_fifo(STATUS_FIFO_FULL)?;
+                    self.wait_fifo(STATUS_FIFO_FULL, WRITE_TIMEOUT_US)?;
                     mmio::write(self.base + FIFO, u32::from_le_bytes(*word));
                 }
-                self.finish_data()?;
+                self.finish_data(WRITE_TIMEOUT_US)?;
                 Ok(resp)
             }
         }
@@ -481,23 +488,24 @@ impl Mmc {
     }
 
     /// Waits while the FIFO is in `state` (empty for a read, full for a
-    /// write), failing on a data error.
-    fn wait_fifo(&mut self, state: u32) -> Result<(), Error> {
+    /// write), failing on a data error or after `timeout` microseconds.
+    fn wait_fifo(&mut self, state: u32, timeout: u64) -> Result<(), Error> {
         let start = timer::now_us();
         while mmio::read(self.base + STATUS) & state != 0 {
             let status = mmio::read(self.base + RINTSTS);
             if status & INT_DATA_ERRORS != 0 {
                 return Err(self.abort(Error::Data(status)));
             }
-            if timer::now_us() - start > COMMAND_TIMEOUT_US {
+            if timer::now_us() - start > timeout {
                 return Err(self.abort(Error::Hung));
             }
         }
         Ok(())
     }
 
-    /// Waits for the end of a data transfer.
-    fn finish_data(&mut self) -> Result<(), Error> {
+    /// Waits for the end of a data transfer, at most `timeout`
+    /// microseconds.
+    fn finish_data(&mut self, timeout: u64) -> Result<(), Error> {
         let start = timer::now_us();
         loop {
             let status = mmio::read(self.base + RINTSTS);
@@ -508,7 +516,7 @@ impl Mmc {
                 mmio::write(self.base + RINTSTS, 0xFFFF_FFFF);
                 return Ok(());
             }
-            if timer::now_us() - start > COMMAND_TIMEOUT_US {
+            if timer::now_us() - start > timeout {
                 return Err(self.abort(Error::Hung));
             }
         }
