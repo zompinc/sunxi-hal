@@ -1039,6 +1039,7 @@ dependencies = [
  "sd-card",
  "sha2",
  "sunxi-flash",
+ "usb-function",
  "wpa2-ap",
 ]
 
@@ -1060,6 +1061,9 @@ dependencies = [
  "sha2",
  "static_cell",
  "sunxi-hal",
+ "usb-audio",
+ "usb-function",
+ "usb-mtp",
 ]
 
 [[package]]
@@ -1202,6 +1206,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "usb-audio"
+version = "0.1.0"
+source = "git+https://github.com/zompinc/usb-drivers?rev=1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83#1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83"
+dependencies = [
+ "usb-function",
+]
+
+[[package]]
+name = "usb-function"
+version = "0.1.2"
+source = "git+https://github.com/zompinc/usb-drivers?rev=1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83#1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83"
+
+[[package]]
+name = "usb-mtp"
+version = "0.1.0"
+source = "git+https://github.com/zompinc/usb-drivers?rev=1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83#1ab34dc44f5c5da29c2c04dbf1d3347a2721fe83"
+dependencies = [
+ "usb-function",
 ]
 
 [[package]]

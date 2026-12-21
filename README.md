@@ -15,7 +15,7 @@ Bare-metal Rust drivers for the Allwinner H618 (4 x Cortex-A53) on the Orange Pi
 | SD/MMC host (SD card and SDIO)        | SDIO runs; the card slot drives the shared `sd-card` crate                     |
 | Wi-Fi (UWE5622)                       | WPA2-PSK access point on 2.4 or 5 GHz as an embassy-net device (`net` feature) |
 | Bluetooth Classic (UWE5622)           | Runs with bt-classic, alone or on the Wi-Fi runner (`new_with_bluetooth`)      |
-| USB device (MUSB)                     | Device mode on USB0 for `embassy-usb` (`usb` feature), high or full speed      |
+| USB device (MUSB)                     | USB0 for `embassy-usb` (`usb`) or polled `usb-function` (`usb-function`)       |
 | Random numbers (Crypto Engine TRNG)   | `rng::Trng` fills buffers from the true random number generator                |
 | SPI NOR flash                         | `spi_nor::SpiNor` (`NorFlash` traits); boot from A/B slots (`flash_boot`)      |
 
