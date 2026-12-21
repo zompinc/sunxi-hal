@@ -1,7 +1,11 @@
 //! A USB headset on USB0, through the polled `usb-function` controller:
-//! `usb-audio`'s UAC2 headset, as the call recorder carries it. The PC
-//! sees a "sunxi-hal headset test" with headphones and a microphone. What
-//! it plays is counted; the microphone sends a 1 kHz triangle wave.
+//! `usb-audio`'s UAC2 headset and `usb-mtp`'s MTP interface, as the call
+//! recorder carries them. The PC sees a "sunxi-hal headset test" with
+//! headphones and a microphone, and a media device holding `TEST.BIN`.
+//! What it plays is counted; the microphone sends a 1 kHz triangle wave.
+//!
+//! The MTP interface says still-image class (6, 1, 1) here, which Windows
+//! binds without the Microsoft OS 2.0 descriptors the call recorder sends.
 //!
 //! The console (UART0) prints the bus events, the streams opening and
 //! closing, and once a second the packets moved.
@@ -23,6 +27,8 @@ use usb_function::standard::{Descriptors, Standard, State};
 use usb_function::{
     EndpointInfo, Endpoints, Function, Reply, Setup, Speed, Status, endpoints::done,
 };
+use usb_mtp::link::{self, Link, Request};
+use usb_mtp::{Failure, Identity, Object, Store};
 
 sunxi_hal::entry!(main);
 
@@ -33,18 +39,31 @@ const DEVICE: [u8; 18] = [
 ];
 /// The same at the other speed.
 const QUALIFIER: [u8; 10] = [10, 6, 0x00, 0x02, 0xEF, 0x02, 0x01, 64, 1, 0];
-const CONFIGURATION_BYTES: usize = 9 + DESCRIPTOR_BYTES;
+/// The MTP interface's number and name string, after the headset's.
+const MTP_INTERFACE: u8 = INTERFACES;
+const MTP_NAME: u8 = 3;
+const CONFIGURATION_BYTES: usize = 9 + DESCRIPTOR_BYTES + link::DESCRIPTOR_BYTES;
 
-/// The configuration: its header, then the headset's interfaces from 0.
+/// The configuration: its header, the headset's interfaces from 0, then
+/// MTP's.
 const fn configuration(high_speed: bool) -> [u8; CONFIGURATION_BYTES] {
     let mut bytes = [0; CONFIGURATION_BYTES];
     #[expect(clippy::cast_possible_truncation, reason = "a few hundred bytes")]
     let [low, high] = (CONFIGURATION_BYTES as u16).to_le_bytes();
-    let header = [9, 2, low, high, INTERFACES, 1, 0, 0x80, 50];
+    let header = [9, 2, low, high, INTERFACES + 1, 1, 0, 0x80, 50];
     let function = descriptors(0, high_speed);
+    let mut mtp = link::descriptors(MTP_INTERFACE, MTP_NAME, high_speed);
+    // Still-image class, for Windows' own driver.
+    (mtp[5], mtp[6], mtp[7]) = (6, 1, 1);
     let mut i = 0;
     while i < CONFIGURATION_BYTES {
-        bytes[i] = if i < 9 { header[i] } else { function[i - 9] };
+        bytes[i] = if i < 9 {
+            header[i]
+        } else if i < 9 + DESCRIPTOR_BYTES {
+            function[i - 9]
+        } else {
+            mtp[i - 9 - DESCRIPTOR_BYTES]
+        };
         i += 1;
     }
     bytes
@@ -60,14 +79,17 @@ static DESCRIPTORS: Descriptors<'static> = Descriptors {
     // The streams' endpoints come with their alternate settings.
     full_speed_endpoints: &[],
     high_speed_endpoints: &[],
-    strings: &["Zomp", "sunxi-hal headset test"],
+    strings: &["Zomp", "sunxi-hal headset test", link::INTERFACE_STRING],
 };
 
-/// The device: chapter 9 and the headset.
+/// The device: chapter 9, the headset and MTP.
 struct Device {
     standard: Standard,
     headset: Headset,
-    open: ([EndpointInfo; 3], usize),
+    mtp: Link,
+    /// MTP's endpoints, then the streams' that are open.
+    open: [EndpointInfo; 6],
+    open_len: usize,
 }
 
 impl Device {
@@ -76,7 +98,11 @@ impl Device {
     }
 
     fn update(&mut self) {
-        self.open = self.headset.open_endpoints(self.high_speed());
+        let high_speed = self.high_speed();
+        let (streams, n) = self.headset.open_endpoints(high_speed);
+        self.open[..3].copy_from_slice(&link::endpoints(high_speed));
+        self.open[3..3 + n].copy_from_slice(&streams[..n]);
+        self.open_len = 3 + n;
     }
 }
 
@@ -84,6 +110,7 @@ impl Function for Device {
     fn reset(&mut self) {
         self.standard.reset();
         self.headset.close();
+        self.mtp.reset(Request::Reset);
         self.update();
     }
 
@@ -98,9 +125,16 @@ impl Function for Device {
             self.update();
             return reply;
         }
-        // SET_CONFIGURATION closes the streams.
+        if let Some((reply, request)) = link::class(setup, MTP_INTERFACE) {
+            if request != Request::None {
+                self.mtp.reset(request);
+            }
+            return reply;
+        }
+        // SET_CONFIGURATION closes the streams and MTP's session.
         if setup.request_type == 0 && setup.request == 9 {
             self.headset.close();
+            self.mtp.reset(Request::Reset);
             self.update();
         }
         self.standard.answer(setup, &DESCRIPTORS)
@@ -111,7 +145,7 @@ impl Function for Device {
     }
 
     fn endpoints(&self) -> &[EndpointInfo] {
-        &self.open.0[..self.open.1]
+        &self.open[..self.open_len]
     }
 }
 
@@ -121,8 +155,12 @@ fn main() -> ! {
     let mut device = Device {
         standard: Standard::new(),
         headset: Headset::new(0),
-        open: Headset::new(0).open_endpoints(true),
+        mtp: Link::new(),
+        open: [link::endpoints(true)[0]; 6],
+        open_len: 0,
     };
+    device.update();
+    let mut store = TestFile;
     let mut usb = Controller::new(Speed::High, &mut device);
     let mut speed = Speed::Full;
     let mut packet = [0u8; 1024];
@@ -174,6 +212,9 @@ fn main() -> ! {
             }
             sent += 1;
         }
+        if device.standard.state() == State::Configured {
+            device.mtp.poll(&mut usb, &IDENTITY, &mut store);
+        }
         if timer::now_us() >= next_report {
             next_report += 1_000_000;
             writeln!(
@@ -185,6 +226,68 @@ fn main() -> ! {
         }
         uart.poll_reset_request();
         watchdog::feed();
+    }
+}
+
+const IDENTITY: Identity<'static> = Identity {
+    manufacturer: "Zomp",
+    model: "sunxi-hal headset test",
+    version: env!("FIRMWARE_VERSION"),
+    serial: "0001",
+};
+
+/// MTP's storage: one read-only file, `TEST.BIN`, whose byte at `i` is
+/// `i % 251`, so a copy can be checked.
+struct TestFile;
+
+const TEST_SIZE: u32 = 4 << 20;
+const TEST: Object = Object {
+    handle: 1,
+    name: *b"TEST.BIN\0\0\0\0",
+    name_len: 8,
+    size: TEST_SIZE,
+    // 2026-12-20, 12:00.
+    modified: ((46 << 9) + (12 << 5) + 20, 12 << 11),
+};
+
+impl Store for TestFile {
+    fn ready(&mut self) -> bool {
+        true
+    }
+
+    fn can_transfer(&mut self) -> bool {
+        true
+    }
+
+    fn space(&mut self) -> (u64, u64) {
+        (u64::from(TEST_SIZE), 0)
+    }
+
+    fn next(&mut self, after: u32) -> Result<Option<Object>, Failure> {
+        Ok((after < TEST.handle).then_some(TEST))
+    }
+
+    fn object(&mut self, handle: u32) -> Result<Object, Failure> {
+        if handle == TEST.handle {
+            Ok(TEST)
+        } else {
+            Err(Failure::Gone)
+        }
+    }
+
+    fn read(&mut self, handle: u32, offset: u32, out: &mut [u8]) -> Result<usize, Failure> {
+        self.object(handle)?;
+        let n = out.len().min(TEST_SIZE.saturating_sub(offset) as usize);
+        for (i, byte) in out[..n].iter_mut().enumerate() {
+            #[expect(clippy::cast_possible_truncation, reason = "below 251")]
+            let value = ((offset as usize + i) % 251) as u8;
+            *byte = value;
+        }
+        Ok(n)
+    }
+
+    fn delete(&mut self, _handle: u32) -> Result<(), Failure> {
+        Err(Failure::Refused)
     }
 }
 

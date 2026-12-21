@@ -31,10 +31,11 @@ static_cell     = "2.1.1"
 # of the copy it reads.
 embedded-storage = "0.3"
 sha2            = { version = "0.11", default-features = false }
-# usb-headset: chapter 9 and the UAC2 headset the call recorder carries,
+# usb-headset: chapter 9, and the UAC2 headset and MTP the call recorder carries,
 # on the polled USB0 controller. Same rev as sunxi-hal's usb-function.
 usb-function    = { git = "https://github.com/zompinc/usb-drivers", rev = "c6de56bb72dc075990704f7adbcc78dd27921780" }
 usb-audio       = { git = "https://github.com/zompinc/usb-drivers", rev = "c6de56bb72dc075990704f7adbcc78dd27921780" }
+usb-mtp         = { git = "https://github.com/zompinc/usb-drivers", rev = "c6de56bb72dc075990704f7adbcc78dd27921780" }
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so
