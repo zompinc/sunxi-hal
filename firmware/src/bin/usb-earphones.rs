@@ -1,6 +1,6 @@
-//! USB audio earphones on USB1, the board's host USB-C port: the call
-//! recorder's headset, driven as a USB Audio 2.0 host through `usb-host`'s
-//! EHCI driver and its `uac` module.
+//! USB audio earphones on USB1, the board's host USB-C port: a USB-C
+//! headset, driven as a USB Audio 2.0 host through `usb-host`'s EHCI
+//! driver and its `uac` module.
 //!
 //! The program enumerates the device and opens both its streams at 48 kHz
 //! with `uac::Earphones`. For 40 s it

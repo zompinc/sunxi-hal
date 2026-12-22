@@ -1,11 +1,11 @@
 //! A USB headset on USB0, through the polled `usb-function` controller:
-//! `usb-audio`'s UAC2 headset and `usb-mtp`'s MTP interface, as the call
-//! recorder carries them. The PC sees a "sunxi-hal headset test" with
-//! headphones and a microphone, and a media device holding `TEST.BIN`.
+//! `usb-audio`'s UAC2 headset and `usb-mtp`'s MTP interface together. The
+//! PC sees a "sunxi-hal headset test" with headphones and a microphone, and
+//! a media device holding `TEST.BIN`.
 //! What it plays is counted; the microphone sends a 1 kHz triangle wave.
 //!
 //! The MTP interface says still-image class (6, 1, 1) here, which Windows
-//! binds without the Microsoft OS 2.0 descriptors the call recorder sends.
+//! binds without Microsoft OS 2.0 descriptors.
 //!
 //! The console (UART0) prints the bus events, the streams opening and
 //! closing, and once a second the packets moved.
