@@ -31,8 +31,8 @@ static_cell     = "2.1.1"
 # of the copy it reads.
 embedded-storage = "0.3"
 sha2            = { version = "0.11", default-features = false }
-# usb-headset: chapter 9, and the UAC2 headset and MTP the call recorder carries,
-# on the polled USB0 controller. Same rev as sunxi-hal's usb-function.
+# usb-headset: chapter 9, a UAC2 headset and an MTP interface, on the polled
+# USB0 controller. Same rev as sunxi-hal's usb-function.
 usb-function    = { git = "https://github.com/zompinc/usb-drivers", rev = "50b161a3f1ed20a84a0a2e2143d5400dc9f1b88f" }
 usb-audio       = { git = "https://github.com/zompinc/usb-drivers", rev = "50b161a3f1ed20a84a0a2e2143d5400dc9f1b88f" }
 usb-mtp         = { git = "https://github.com/zompinc/usb-drivers", rev = "50b161a3f1ed20a84a0a2e2143d5400dc9f1b88f" }
