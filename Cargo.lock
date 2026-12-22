@@ -966,7 +966,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "sd-card"
 version = "0.1.0"
-source = "git+https://github.com/zompinc/sd-storage?rev=60f094fa75f8f7d1083f556d318d20c5d081256e#60f094fa75f8f7d1083f556d318d20c5d081256e"
+source = "git+https://github.com/zompinc/sd-storage?rev=6ccdd539c8eccd960cffd866f19945b4de86847b#6ccdd539c8eccd960cffd866f19945b4de86847b"
 
 [[package]]
 name = "semver"
